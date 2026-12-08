@@ -15,17 +15,21 @@ import collections
 import hashlib
 import hmac
 import ipaddress
+import logging
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Deque, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Any, Callable, Deque, Dict, Optional, Tuple
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from fastapi import HTTPException, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+
+log = logging.getLogger("streaming-dashboard")
 
 # --------------------------------------------------------------------------- #
 # Constants & Regexes
@@ -153,12 +157,63 @@ def is_safe_public_hostname(
     return True
 
 
+def verify_hostname_not_private_ip(host: str, timeout_seconds: float = 0.5) -> bool:
+    """Resolve `host` via DNS and verify no returned IP is private, loopback, or non-global.
+
+    Uses a bounded daemon thread so offline environments or slow DNS servers never stall
+    request handlers or unit tests. If DNS fails or times out, returns True so syntactic
+    validation remains decisive.
+    """
+    cleaned = (host or "").strip().strip("[]")
+    if not cleaned:
+        return False
+
+    result_holder: list[Any] = []
+    error_holder: list[BaseException] = []
+
+    def _resolve() -> None:
+        try:
+            result_holder.append(socket.getaddrinfo(cleaned, None))
+        except BaseException as exc:
+            error_holder.append(exc)
+
+    t = threading.Thread(target=_resolve, daemon=True)
+    t.start()
+    t.join(timeout=timeout_seconds)
+
+    if t.is_alive() or error_holder or not result_holder:
+        return True
+
+    infos = result_holder[0]
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if (
+            not ip.is_global
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            return False
+    return True
+
+
 def validate_safe_external_url(
     url: str,
     *,
     require_https: bool = False,
     max_length: int = 600,
     extra_blocked: Tuple[str, ...] = (),
+    check_dns: bool = False,
 ) -> str:
     """Validate that a URL uses http(s) and targets a safe public hostname."""
     if not url or not isinstance(url, str):
@@ -175,6 +230,8 @@ def validate_safe_external_url(
     hostname = (parsed.hostname or "").strip().lower()
     if not is_safe_public_hostname(hostname, extra_blocked=extra_blocked):
         raise ValueError("URL hostname is not allowed")
+    if check_dns and not verify_hostname_not_private_ip(hostname):
+        raise ValueError("URL hostname resolves to a private or non-public IP")
     return u
 
 
@@ -368,6 +425,434 @@ def limit_requests(bucket: str, max_requests: int, window_seconds: float) -> Cal
 
 
 # --------------------------------------------------------------------------- #
+# Web Application Firewall (WAF) Engine & Pure ASGI Middleware
+# --------------------------------------------------------------------------- #
+
+ALLOWED_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+
+RECON_PATH_RE = re.compile(
+    r"(?:^|/)("
+    r"\.(?:env(?:\.[a-z0-9_-]+)?|git(?:/.*)?|svn(?:/.*)?|hg(?:/.*)?|htaccess|htpasswd|ds_store|aws(?:/.*)?)"
+    r"|wp-(?:admin|login(?:\.php)?|content|includes)(?:/.*)?"
+    r"|xmlrpc\.php|phpmyadmin(?:/.*)?|pma(?:/.*)?|adminer(?:\.php)?"
+    r"|cgi-bin(?:/.*)?|actuator(?:/.*)?|server-status|debug/pprof(?:/.*)?"
+    r"|vendor/phpunit(?:/.*)?"
+    r")$"
+    r"|\.(?:php|asp|aspx|jsp|bak|sql|tar\.gz|zip)$",
+    re.IGNORECASE,
+)
+
+BAD_BOT_UA_RE = re.compile(
+    r"\b(?:sqlmap|nikto|acunetix|nessus|nmap|masscan|zgrab|dirbuster|gobuster|ffuf|wfuzz|nuclei|hydra|havij|metasploit|wpscan|burpsuite|commix)\b",
+    re.IGNORECASE,
+)
+
+TRAVERSAL_RE = re.compile(
+    r"(?:\.\.[/\\]|%2e%2e[/\\]|/etc/(?:passwd|shadow|hosts)|/proc/self|win\.ini|boot\.ini|\x00)",
+    re.IGNORECASE,
+)
+
+SQLI_RE = re.compile(
+    r"(?:"
+    r"\bunion\s+(?:all\s+)?select\b"
+    r"|['\"]\s*(?:or|and)\s+['\"]?\d+['\"]?\s*=\s*['\"]?\d+"
+    r"|['\"]\s*(?:or|and)\s+true\b"
+    r"|;\s*(?:drop|truncate|alter|delete|insert|update|exec|execute|create)\s+(?:table|database|into|from|user)\b"
+    r"|\b(?:sleep|benchmark|pg_sleep)\s*\(\s*\d"
+    r"|\bwaitfor\s+delay\b"
+    r"|\bload_file\s*\("
+    r"|\binto\s+(?:outfile|dumpfile)\b"
+    r"|\binformation_schema\b"
+    r"|\bsqlite_master\b"
+    r")",
+    re.IGNORECASE,
+)
+
+XSS_RE = re.compile(
+    r"(?:"
+    r"<\s*script\b"
+    r"|</\s*script\s*>"
+    r"|\bjavascript\s*:"
+    r"|\bvbscript\s*:"
+    r"|data\s*:\s*text/html"
+    r"|\bon(?:error|load|mouseover|focus|click|animationstart)\s*="
+    r"|<\s*(?:iframe|object|embed|svg|math|base|meta)\b[^>]*[=\s/]"
+    r")",
+    re.IGNORECASE,
+)
+
+CMDI_SSTI_RE = re.compile(
+    r"(?:"
+    r"\$\{jndi\s*:"
+    r"|\{\{\s*[\d\s*+\-/]+\s*\}\}"
+    r"|(?:;|\|\||&&)\s*(?:cat|ls|id|whoami|uname|wget|curl|nc|bash|sh|python|perl|php)\s+"
+    r"|`[^`]{1,80}`"
+    r"|\$\([^)]{1,80}\)"
+    r"|\b(?:php|file|gopher|dict|expect)://"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _decode_multi(value: str, passes: int = 2, plus_as_space: bool = False) -> str:
+    cur = value
+    decoder = unquote_plus if plus_as_space else unquote
+    for _ in range(passes):
+        nxt = decoder(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+class WAFEngine:
+    """Thread-safe, OWASP-inspired WAF engine with progressive strike tracking and IP auto-ban."""
+
+    def __init__(self) -> None:
+        self._strikes: Dict[str, Deque[float]] = collections.defaultdict(collections.deque)
+        self._bans: Dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._last_cleanup = time.monotonic()
+        self.enabled_in_tests = False
+
+    def is_enabled(self) -> bool:
+        val = os.environ.get("SC_WAF_ENABLED", "1").strip().lower()
+        return val not in ("0", "false", "no", "off")
+
+    def ban_threshold(self) -> int:
+        return max(1, int(os.environ.get("SC_WAF_BAN_THRESHOLD", "5")))
+
+    def ban_seconds(self) -> int:
+        return max(1, int(os.environ.get("SC_WAF_BAN_SECONDS", "900")))
+
+    def max_body_bytes(self, path: str) -> int:
+        if path.endswith("/picture/upload"):
+            mb = max(1, int(os.environ.get("SC_MAX_PROFILE_PICTURE_MB", "2")))
+            return (mb + 1) * 1024 * 1024
+        return max(1024, int(os.environ.get("SC_WAF_MAX_BODY_BYTES", "262144")))
+
+    def max_url_length(self) -> int:
+        return max(256, int(os.environ.get("SC_WAF_MAX_URL_LENGTH", "2048")))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._strikes.clear()
+            self._bans.clear()
+
+    def _cleanup(self, now_mono: float) -> None:
+        if now_mono - self._last_cleanup < 120.0:
+            return
+        self._last_cleanup = now_mono
+        expired_bans = [ip for ip, until in self._bans.items() if until <= now_mono]
+        for ip in expired_bans:
+            del self._bans[ip]
+        cutoff = now_mono - 300.0
+        stale_ips = []
+        for ip, dq in self._strikes.items():
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if not dq:
+                stale_ips.append(ip)
+        for ip in stale_ips:
+            del self._strikes[ip]
+
+    def get_ban_remaining(self, client_ip: str) -> Optional[int]:
+        now_mono = time.monotonic()
+        with self._lock:
+            self._cleanup(now_mono)
+            until = self._bans.get(client_ip)
+            if until is None:
+                return None
+            if until <= now_mono:
+                del self._bans[client_ip]
+                return None
+            return max(1, int(until - now_mono))
+
+    def record_strike(self, client_ip: str, rule: str, path: str) -> bool:
+        """Record a WAF violation strike; return True if IP is now banned."""
+        now_mono = time.monotonic()
+        cutoff = now_mono - 300.0
+        threshold = self.ban_threshold()
+        ban_secs = self.ban_seconds()
+        banned_now = False
+        with self._lock:
+            self._cleanup(now_mono)
+            dq = self._strikes[client_ip]
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            dq.append(now_mono)
+            strike_count = len(dq)
+            if strike_count >= threshold:
+                self._bans[client_ip] = now_mono + ban_secs
+                dq.clear()
+                banned_now = True
+        if banned_now:
+            log.warning("WAF auto-banned IP=%s for %ss after rule=%s path=%s", client_ip, ban_secs, rule, path)
+        else:
+            log.warning("WAF blocked request IP=%s rule=%s path=%s", client_ip, rule, path)
+        return banned_now
+
+    def inspect_text(self, text: str, *, plus_as_space: bool = False) -> Optional[str]:
+        """Inspect decoded text against injection & traversal signatures; return rule name or None."""
+        if not text:
+            return None
+        decoded = _decode_multi(text, passes=2, plus_as_space=plus_as_space)
+        candidates = (text, decoded)
+        if plus_as_space:
+            candidates = (text, _decode_multi(text, passes=2, plus_as_space=False), decoded)
+        for candidate in candidates:
+            if TRAVERSAL_RE.search(candidate):
+                return "path-traversal"
+            if SQLI_RE.search(candidate):
+                return "sqli"
+            if XSS_RE.search(candidate):
+                return "xss"
+            if CMDI_SSTI_RE.search(candidate):
+                return "cmdi-ssti"
+        return None
+
+
+waf_engine = WAFEngine()
+
+
+def _extract_scope_headers(scope: Dict[str, Any]) -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    for raw_k, raw_v in scope.get("headers") or ():
+        k = raw_k.decode("latin-1").lower()
+        v = raw_v.decode("latin-1")
+        if k in headers:
+            headers[k] = f"{headers[k]}, {v}"
+        else:
+            headers[k] = v
+    return headers
+
+
+def _extract_scope_client_ip(scope: Dict[str, Any], headers: Dict[str, str]) -> str:
+    client = scope.get("client")
+    client_host = str(client[0]) if client and client[0] else "unknown"
+    trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or client_host in (
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    )
+    if trust_proxy:
+        xff = headers.get("x-forwarded-for")
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+        xri = headers.get("x-real-ip")
+        if xri:
+            return xri.strip()[:64]
+    return client_host[:64]
+
+
+def _allowed_ws_origins() -> Optional[set[str]]:
+    raw = os.environ.get("SC_CORS_ORIGINS", "*").strip()
+    if not raw or raw == "*":
+        return None
+    parts = {item.strip().rstrip("/").lower() for item in raw.split(",") if item.strip()}
+    if not parts or "*" in parts:
+        return None
+    return parts
+
+
+async def _send_json_block(
+    send: Callable,
+    status_code: int,
+    detail: str,
+    rule: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> None:
+    import json
+
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    resp_headers = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(body)).encode("ascii")),
+        (b"x-waf-block", rule.encode("ascii", errors="ignore")),
+        (b"x-content-type-options", b"nosniff"),
+        (b"cache-control", b"no-store"),
+    ]
+    if extra_headers:
+        for k, v in extra_headers.items():
+            resp_headers.append((k.lower().encode("ascii"), v.encode("ascii", errors="ignore")))
+    await send({"type": "http.response.start", "status": status_code, "headers": resp_headers})
+    await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class WAFMiddleware:
+    """Pure ASGI Web Application Firewall middleware for HTTP and WebSocket traffic."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        if not waf_engine.is_enabled():
+            await self.app(scope, receive, send)
+            return
+
+        headers = _extract_scope_headers(scope)
+        client_ip = _extract_scope_client_ip(scope, headers)
+        if client_ip == "testclient" and not waf_engine.enabled_in_tests:
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or "/"
+        ua = headers.get("user-agent", "")
+
+        if scope_type == "websocket":
+            ban_rem = waf_engine.get_ban_remaining(client_ip)
+            if ban_rem is not None or (ua and BAD_BOT_UA_RE.search(ua)):
+                await send({"type": "websocket.close", "code": 1008, "reason": "Blocked by WAF"})
+                return
+            allowed_origins = _allowed_ws_origins()
+            origin = headers.get("origin", "").strip().rstrip("/").lower()
+            if allowed_origins is not None and origin and origin not in allowed_origins:
+                log.warning("WAF blocked WebSocket CSWSH origin=%s IP=%s path=%s", origin, client_ip, path)
+                await send({"type": "websocket.close", "code": 1008, "reason": "Origin not allowed"})
+                return
+            await self.app(scope, receive, send)
+            return
+
+        # --- HTTP Inspection ---
+        ban_rem = waf_engine.get_ban_remaining(client_ip)
+        if ban_rem is not None:
+            await _send_json_block(
+                send,
+                403,
+                "Access temporarily blocked by WAF",
+                "ip-banned",
+                {"Retry-After": str(ban_rem)},
+            )
+            return
+
+        method = (scope.get("method") or "GET").upper()
+        if method not in ALLOWED_HTTP_METHODS:
+            waf_engine.record_strike(client_ip, "invalid-method", path)
+            await _send_json_block(send, 405, "Method not allowed", "invalid-method")
+            return
+
+        if "content-length" in headers and "transfer-encoding" in headers:
+            waf_engine.record_strike(client_ip, "request-smuggling", path)
+            await _send_json_block(send, 400, "Malformed request headers", "request-smuggling")
+            return
+
+        raw_qs = (scope.get("query_string") or b"").decode("latin-1", errors="ignore")
+        full_url_len = len(path) + (1 + len(raw_qs) if raw_qs else 0)
+        if full_url_len > waf_engine.max_url_length():
+            waf_engine.record_strike(client_ip, "uri-too-long", path)
+            await _send_json_block(send, 414, "Request URI too long", "uri-too-long")
+            return
+
+        if ua and BAD_BOT_UA_RE.search(ua):
+            waf_engine.record_strike(client_ip, "bad-user-agent", path)
+            await _send_json_block(send, 403, "Request blocked by WAF", "bad-user-agent")
+            return
+
+        decoded_path = _decode_multi(path, passes=2)
+        if RECON_PATH_RE.search(decoded_path):
+            waf_engine.record_strike(client_ip, "recon-path", path)
+            await _send_json_block(send, 403, "Request blocked by WAF", "recon-path")
+            return
+
+        if method != "OPTIONS":
+            for target_text, plus_space in (
+                (path, False),
+                (raw_qs, True),
+                (ua, False),
+                (headers.get("referer", ""), False),
+            ):
+                rule = waf_engine.inspect_text(target_text, plus_as_space=plus_space)
+                if rule:
+                    waf_engine.record_strike(client_ip, rule, path)
+                    await _send_json_block(send, 403, "Request blocked by WAF", rule)
+                    return
+
+        if method not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+
+        # Body size enforcement & inspection for mutating requests
+        max_bytes = waf_engine.max_body_bytes(path)
+        cl_header = headers.get("content-length")
+        if cl_header is not None:
+            try:
+                cl_val = int(cl_header.strip())
+            except ValueError:
+                waf_engine.record_strike(client_ip, "invalid-content-length", path)
+                await _send_json_block(send, 400, "Invalid Content-Length", "invalid-content-length")
+                return
+            if cl_val < 0:
+                await _send_json_block(send, 400, "Invalid Content-Length", "invalid-content-length")
+                return
+            if cl_val > max_bytes:
+                await _send_json_block(send, 413, "Request payload too large", "payload-too-large")
+                return
+
+        chunks: list[bytes] = []
+        total_len = 0
+        more_body = True
+        disconnected = False
+
+        while more_body:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                disconnected = True
+                break
+            if msg_type != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            if chunk:
+                total_len += len(chunk)
+                if total_len > max_bytes:
+                    await _send_json_block(send, 413, "Request payload too large", "payload-too-large")
+                    return
+                chunks.append(chunk)
+            more_body = bool(message.get("more_body", False))
+
+        full_body = b"".join(chunks)
+        content_type = headers.get("content-type", "").lower()
+        if (
+            full_body
+            and "multipart/form-data" not in content_type
+            and (
+                not content_type
+                or "json" in content_type
+                or "text/" in content_type
+                or "x-www-form-urlencoded" in content_type
+            )
+        ):
+            body_text = full_body.decode("utf-8", errors="ignore")
+            rule = waf_engine.inspect_text(
+                body_text, plus_as_space=("x-www-form-urlencoded" in content_type)
+            )
+            if rule:
+                waf_engine.record_strike(client_ip, rule, path)
+                await _send_json_block(send, 403, "Request blocked by WAF", rule)
+                return
+
+        body_sent = False
+
+        async def replay_receive() -> Dict[str, Any]:
+            nonlocal body_sent
+            if not body_sent:
+                body_sent = True
+                return {"type": "http.request", "body": full_body, "more_body": False}
+            if disconnected:
+                return {"type": "http.disconnect"}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
+# --------------------------------------------------------------------------- #
 # HTTP Security Headers Middleware
 # --------------------------------------------------------------------------- #
 
@@ -379,17 +864,19 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         path = request.url.path
-        # Global per-IP flood protection (exempting real-time Watch Party sync polling)
-        if not path.startswith("/party/"):
-            try:
+        # Global per-IP flood protection (dedicated higher ceiling for real-time Watch Party sync)
+        try:
+            if path.startswith("/party/"):
+                rate_limiter.check(request, "party_global", 240, 60.0)
+            else:
                 rate_limiter.check(request, "global", 600, 60.0)
-            except HTTPException as exc:
-                return Response(
-                    content='{"detail":"Too many requests"}',
-                    status_code=exc.status_code,
-                    media_type="application/json",
-                    headers=exc.headers or {},
-                )
+        except HTTPException as exc:
+            return Response(
+                content='{"detail":"Too many requests"}',
+                status_code=exc.status_code,
+                media_type="application/json",
+                headers=exc.headers or {},
+            )
 
         response: Response = await call_next(request)
 
@@ -397,13 +884,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("X-XSS-Protection", "0")
+        response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+        response.headers.setdefault("X-DNS-Prefetch-Control", "off")
         response.headers.setdefault(
             "Permissions-Policy",
             "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
         )
         response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
 
-        path = request.url.path
         if path.startswith("/profile-pictures/"):
             # Harden uploaded image serving against MIME sniffing or SVG/HTML execution
             response.headers["Content-Security-Policy"] = (
@@ -415,7 +903,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
             response.headers["Pragma"] = "no-cache"
 
-        if request.url.scheme == "https" or os.environ.get("NODE_ENV") == "production":
+        is_https = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").lower() == "https"
+            or os.environ.get("SC_FORCE_HSTS") == "1"
+        )
+        if is_https:
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
             )

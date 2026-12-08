@@ -7,6 +7,9 @@
     "dev": "node scripts/dev.cjs",
     "build": "vite build",
     "build:dev": "vite build --mode development",
+    "build:cloudflare": "NITRO_PRESET=cloudflare-module vite build",
+    "start": "node scripts/start.cjs",
+    "start:build": "node scripts/start.cjs --build",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write ."

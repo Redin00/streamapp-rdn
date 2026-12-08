@@ -2,140 +2,62 @@
 
 [Italiano](./README.it.md)
 
-A web dashboard for browsing films and series — catalogue, ratings, seasons,
-episodes, cast, and trailers — powered by **The Movie Database (TMDB)** for rich
-metadata and **Vixsrc** for streaming availability and playback via direct HLS streams.
+Web dashboard for browsing movies and series — catalogue, ratings, seasons, episodes, cast, and trailers — powered by **TMDB** for metadata and **Vixsrc** for direct HLS playback.
 
 ## Architecture
 
-- **Metadata Provider**: [The Movie Database (TMDB)](https://www.themoviedb.org/) provides official titles, localized descriptions (Italian), HD posters and backdrops, cast & crew credits, trailers, genres, and TV season/episode details.
-- **Streaming & Availability**: [Vixsrc](https://vixsrc.to/) indexes titles and episodes available in Italian (`/api/list/movie`, `/api/list/tv`, `/api/list/episode`) and resolves direct HLS master playlists for playback without ads or third-party trackers.
-- **Full Compatibility**: Retains all existing features including multi-user accounts, watchlist/history library, admin controls, and Watch Together synchronized sessions.
+- **Metadata**: [TMDB](https://www.themoviedb.org/) (titles, Italian descriptions, HD posters/backdrops, cast, trailers, seasons/episodes).
+- **Streaming**: [Vixsrc](https://vixsrc.to/) (Italian catalogue availability and direct HLS master playlists via `hls.js`, with iframe fallback).
+- **Features**: Multi-user profiles, watchlist & watch history (SQLite), `/admin` panel, and real-time Watch Together rooms.
 
-## Development
+## Quick Start
 
-You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating) — plus Python 3.10+.
-
-> [!NOTE]
-> **Python prerequisites (Linux & Windows)**:
-> - **Linux**: make sure `python3`, **`python3-venv`**, and **`python3-pip`** (plus standard development headers if needed by native wheels) are installed before running `npm run dev`:
->   - **Debian / Ubuntu / Mint**: `sudo apt update && sudo apt install -y python3 python3-venv python3-pip python3-dev`
->   - **Fedora / RHEL**: `sudo dnf install -y python3 python3-pip python3-devel`
->   - **Arch Linux**: `sudo pacman -S python python-pip`
-> - **Windows**: install Python 3.10+ from [python.org](https://www.python.org/downloads/windows/) (or via terminal with `winget install -e --id Python.Python.3.12`).
->   - Make sure to check **"Add python.exe to PATH"** in the installer; both `venv` and `pip` are bundled automatically on Windows (keep **pip** checked under *Optional Features*).
->   - For Node.js on Windows, use [nvm-windows](https://github.com/coreybutler/nvm-windows) or the official LTS installer from [nodejs.org](https://nodejs.org/).
+Requires **Node.js**, **npm**, and **Python 3.10+** (`python3-venv` and `python3-pip` on Linux).
 
 ```sh
 git clone https://github.com/Redin00/streamapp-rdn
 cd streamapp-rdn/
 cp .env.example .env
 npm i
-npm run dev
 ```
 
-Copy `.env.example` to `.env` in the repository root — the app works out-of-the-box with sensible defaults!
-`npm run dev` loads `.env` for both the Python service and Vite (variables already exported in the shell take precedence) and connects them automatically via `STREAMING_API_URL`. You can still run the Python service manually — see [`python-service/README.md`](./python-service/README.md) for details.
+- **Development**: `npm run dev` (starts FastAPI + Vite dev server).
+- **Production (Build & Run)**:
+  ```sh
+  npm run build   # builds Nitro node-server bundle into .output/
+  npm start       # runs hardened Uvicorn + compiled Node.js server (PORT=3000)
+  ```
+  Use `npm run start:build` to rebuild and start in one command, or `npm run build:cloudflare` for Cloudflare Workers.
 
 > [!IMPORTANT]
-> **Default Admin Credentials**:
-> On first startup, the initial administrator profile is created automatically with standard credentials:
-> - **Profile**: `Admin`
-> - **Password**: `admin123`
->
-> You can change this password anytime from `/admin` (or profile settings), or customize `SC_ADMIN_PASSWORD` in `.env` before first startup.
+> Default admin login: **`Admin`** / **`admin123`** (change it in `/admin` or via `SC_ADMIN_PASSWORD` in `.env` before first startup). A built-in TMDB key is included, though setting your own free `TMDB_API_KEY` is recommended.
 
-> [!TIP]
-> **TMDB API Key (Optional, recommended)**:
-> You do **not** have to set `TMDB_API_KEY` to get started: if left empty, a **built-in default TMDB API key** is used automatically so catalogue browsing, search, and posters work immediately.
-> For long-term or public deployments, setting your own free key is recommended:
-> 1. Create a free account at [themoviedb.org](https://www.themoviedb.org/signup).
-> 2. Generate an API Key in [TMDB Settings > API](https://www.themoviedb.org/settings/api).
-> 3. Paste it into `.env`: `TMDB_API_KEY=your_key_here`.
+## Security & Two-Layer WAF
 
-> [!NOTE]
-> The Vixsrc playback domain can rotate over time (default: `vixsrc.to`). The domain
-> can be changed from the admin panel in the website without restarting the service,
-> and updates automatically via backend redirect checks.
+Protected at both the **Edge SSR layer** (`src/lib/waf.ts`) and **FastAPI ASGI backend** (`python-service/security.py`):
 
-## Configuration (.env files)
+- **WAF Filtering**: Inspects paths, decoded query strings, headers, and bodies against **SQLi**, **XSS**, **Path Traversal / LFI**, **Command Injection / SSTI / JNDI**, scanner User-Agents (`sqlmap`, `nikto`, `nuclei`, etc.), recon probes (`/.env`, `/.git`, `/wp-login.php`, etc.), and HTTP request smuggling.
+- **Rate Limiting & Auto-Ban**: Per-IP sliding-window limits across global, auth, streaming, and Watch Party routes; repeat offenders (`5` strikes in 5 min) are temporarily banned (`403` + `Retry-After`).
+- **Hardening**: PBKDF2-HMAC-SHA256 passwords with constant-time login checks, `httpOnly` `SameSite=Lax` cookies, CSRF protection, scoped HMAC WebSocket tickets + CSWSH `Origin` validation, DNS-aware SSRF & redirect hop checks, Pillow image re-encoding (EXIF stripping), and security headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `COOP`, `HSTS` on HTTPS).
 
-| Variable             | Default                            | Purpose                                                |
-| -------------------- | ---------------------------------- | ------------------------------------------------------ |
-| `TMDB_API_KEY`       | built-in default key               | TMDB API Key (optional; personal key recommended)      |
-| `SC_PORT`            | `8000`                             | Local port for the Python service                      |
-| `SC_VIXSRC_DOMAIN`   | `vixsrc.to`                        | Initial/fallback playback and catalogue host (DB takes precedence once updated in `/admin`) |
-| `SC_CACHE_TTL`       | `1800`                             | In-process response cache, in seconds (30m)            |
-| `SC_LOG_LEVEL`       | `INFO`                             | Python service log level (`DEBUG` for more)            |
-| `SC_DB_PATH`         | `python-service/data/streamapp.db` | Accounts, sessions, library and history                |
-| `SC_ADMIN_NAME`      | `Admin`                            | Name of the first admin profile                        |
-| `SC_ADMIN_PASSWORD`  | `admin123`                         | Initial password for the first admin profile           |
-| `SC_SESSION_DAYS`    | `30`                               | How long a session token stays valid                   |
-| `SC_LOCKOUT_MINUTES` | `15`                               | Lockout after five failed sign-ins                     |
-| `SC_BASE_URL`        | empty                              | Public base URL of the Python service used to build uploaded profile picture URLs (e.g. `https://api.example.com`) |
-| `SC_UPLOAD_DIR`      | `python-service/uploads`           | Directory where uploaded profile pictures are saved    |
-| `SC_MAX_PROFILE_PICTURE_MB` | `2`                         | Maximum profile picture upload size in MB              |
+## Configuration (`.env`)
 
-> [!NOTE]
-> `SC_VIXSRC_DOMAIN` in `.env` serves as the initial seed and fallback. When changed via the `/admin` UI or automatically via redirect detection, the active domain is stored in SQLite (`app_settings`) and overrides the `.env` value.
+All options are documented in [`.env.example`](./.env.example). Most commonly tuned variables:
 
-The root `.env.example` documents all service configuration variables.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` / `SC_PORT` | `3000` / `8000` | Production web server and Python API ports |
+| `TMDB_API_KEY` | built-in key | Personal TMDB API key (recommended for public deploys) |
+| `SC_VIXSRC_DOMAIN` | `vixsrc.to` | Initial/fallback playback host (overridden once changed in `/admin`) |
+| `SC_ADMIN_NAME` / `SC_ADMIN_PASSWORD` | `Admin` / `admin123` | Initial admin profile credentials |
+| `SC_CORS_ORIGINS` | `*` | Allowed CORS & WebSocket origins (restrict in production) |
+| `SC_WS_SECRET` | random per process | Persistent HMAC secret for Watch Together WebSocket tickets |
+| `SC_TRUST_PROXY` / `WAF_TRUST_PROXY` | `0` | Set `1` behind a reverse proxy to trust `X-Forwarded-For` |
+| `WAF_ENABLED` / `SC_WAF_ENABLED` | `true` / `1` | Toggle Edge WAF and Backend WAF |
+| `SC_BASE_URL` | empty | Public API base URL for uploaded profile pictures (e.g. `https://api.example.com`) |
 
-## Accounts
+## Accounts, Playback & Watch Together
 
-Every page sits behind a Netflix-style profile picker at `/login`. On an empty
-database the service seeds one admin — `SC_ADMIN_NAME` (`Admin`) with `SC_ADMIN_PASSWORD`
-(defaulting to `admin123` if not overridden) — and admins can manage profiles from `/admin`
-(in addition to public member registration). Five wrong passwords lock a profile for
-`SC_LOCKOUT_MINUTES`; an admin can unlock it early.
-
-Accounts, sessions, saved titles and watch history all live in the SQLite file at
-`SC_DB_PATH`, so back that file up and keep it out of the repository. `/library`
-shows what the signed-in profile saved and recently played.
-
-### Profile Pictures (`SC_BASE_URL`)
-
-Uploaded profile pictures (JPEG/PNG, max `SC_MAX_PROFILE_PICTURE_MB`) are saved to `SC_UPLOAD_DIR` and served by the Python service at `GET /profile-pictures/<filename>`. On upload, the backend stores `<SC_BASE_URL>/profile-pictures/<filename>` in SQLite (defaulting to `http://localhost:8000` when `SC_BASE_URL` is empty).
-
-For remote/LAN/reverse-proxy deploys, set `SC_BASE_URL` in `.env` to the browser-reachable base URL (without `/profile-pictures`), restart the Python service, and re-upload any existing pictures:
-
-- **Direct Python port:** `SC_BASE_URL=http://192.168.1.50:8000`
-- **Reverse proxy (e.g. Nginx under `/api`):** set `SC_BASE_URL=https://your-domain.com/api` and proxy `/api/profile-pictures/` to `http://127.0.0.1:8000/profile-pictures/`:
-  ```nginx
-  location /api/profile-pictures/ {
-      proxy_pass http://127.0.0.1:8000/profile-pictures/;
-  }
-  ```
-
-## Playback
-
-The watch page is `/watch/<id>`, with `?s=<season>&e=<episode>` selecting the
-episode for series. Playback is keyed by TMDB id and prefers a direct HLS
-playlist over the iframe embed, resolved server-side by `GET /stream`:
-
-1. `https://<playback-domain>/api/{movie,tv}/<tmdbId>[/<season>/<episode>]`
-   returns the path of a token'd embed page.
-2. That page is scraped for `window.masterPlaylist`, and its token — valid for
-   roughly 60 days — is folded into a playlist URL the browser plays with
-   `hls.js`.
-
-Because only the playlist is fetched, the host's own page never loads and its ad
-tag never runs. The embed token from step 1 expires in about two minutes, so both
-steps run back to back inside the Python service.
-
-When resolving fails, or the player hits an unrecoverable error, the watch page
-falls back to the iframe embed:
-
-- films — `https://<playback-domain>/movie/<tmdbId>`
-- series — `https://<playback-domain>/tv/<tmdbId>/<season>/<episode>`
-
-The Python service reports the active playback host at `GET /player`.
-
-## Watch Together
-
-The watch page includes a Watch Together mode for watching with other profiles.
-Create a room from `/watch/<id>`, then share its room code or invite link. Other
-participants can join the same movie or episode and receive synchronized play,
-pause and seek events. Each room also includes a live chat, participant list and
-host indicator. A room can be left at any time from the Watch Together dialog.
-
+- **Accounts**: Profile picker at `/login`, public member registration, 5-attempt lockout (`SC_LOCKOUT_MINUTES`), and `/library` for saved/watched titles. Data is stored in SQLite (`SC_DB_PATH`).
+- **Playback**: `/watch/<id>` (with `?s=<season>&e=<episode>` for series) resolves direct HLS streams via `GET /stream` and falls back to iframe embeds if needed.
+- **Watch Together**: Create or join a room from `/watch/<id>` using a room code or invite link for synchronized play/pause/seek and live chat.

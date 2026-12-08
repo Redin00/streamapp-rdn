@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError, describeError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { inspectRequestWithWaf } from "./lib/waf";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -24,6 +25,8 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   "Cross-Origin-Opener-Policy": "same-origin",
+  "X-Permitted-Cross-Domain-Policies": "none",
+  "X-DNS-Prefetch-Control": "off",
   "Content-Security-Policy": [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
@@ -42,17 +45,24 @@ const SECURITY_HEADERS: Record<string, string> = {
   ].join("; "),
 };
 
-function withSecurityHeaders(response: Response, requestUrl?: string): Response {
+function withSecurityHeaders(response: Response, request?: Request): Response {
   const headers = new Headers(response.headers);
+  headers.delete("X-Powered-By");
+  headers.delete("Server");
   for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
     if (!headers.has(key)) {
       headers.set(key, value);
     }
   }
+  const requestUrl = request?.url;
   if (requestUrl && requestUrl.includes("/_server") && !headers.has("Cache-Control")) {
     headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
   }
-  if (process.env["NODE_ENV"] === "production" && !headers.has("Strict-Transport-Security")) {
+  const isHttps =
+    Boolean(requestUrl && requestUrl.startsWith("https://")) ||
+    request?.headers.get("x-forwarded-proto")?.toLowerCase() === "https" ||
+    process.env["SC_FORCE_HSTS"] === "1";
+  if (isHttps && !headers.has("Strict-Transport-Security")) {
     headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   }
   return new Response(response.body, {
@@ -64,13 +74,16 @@ function withSecurityHeaders(response: Response, requestUrl?: string): Response 
 
 // h3 swallows in-handler throws into a normal 500 Response with body
 // {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
-async function normalizeCatastrophicSsrResponse(response: Response, requestUrl?: string): Promise<Response> {
-  if (response.status < 500) return withSecurityHeaders(response, requestUrl);
+async function normalizeCatastrophicSsrResponse(
+  response: Response,
+  request?: Request,
+): Promise<Response> {
+  if (response.status < 500) return withSecurityHeaders(response, request);
   const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) return withSecurityHeaders(response, requestUrl);
+  if (!contentType.includes("application/json")) return withSecurityHeaders(response, request);
 
   const body = await response.clone().text();
-  if (!isH3SwallowedErrorBody(body)) return withSecurityHeaders(response, requestUrl);
+  if (!isH3SwallowedErrorBody(body)) return withSecurityHeaders(response, request);
 
   const captured = consumeLastCapturedError();
   console.error(captured ?? new Error(`h3 swallowed SSR error: ${body}`));
@@ -82,7 +95,7 @@ async function normalizeCatastrophicSsrResponse(response: Response, requestUrl?:
         headers: { "content-type": "text/html; charset=utf-8" },
       },
     ),
-    requestUrl,
+    request,
   );
 }
 
@@ -98,9 +111,13 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const wafBlocked = await inspectRequestWithWaf(request);
+      if (wafBlocked) {
+        return withSecurityHeaders(wafBlocked, request);
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response, request.url);
+      return await normalizeCatastrophicSsrResponse(response, request);
     } catch (error) {
       console.error(error);
       return withSecurityHeaders(
@@ -108,7 +125,7 @@ export default {
           status: 500,
           headers: { "content-type": "text/html; charset=utf-8" },
         }),
-        request.url,
+        request,
       );
     }
   },

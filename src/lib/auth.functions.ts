@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { deleteCookie, setCookie } from "@tanstack/react-start/server";
+import { deleteCookie, getRequestProtocol, setCookie } from "@tanstack/react-start/server";
 import { z } from "zod";
 
 import type { AccountRow, LoginResult, MutationResult, Profile, Viewer } from "./auth/types";
@@ -39,12 +39,27 @@ function makeProfile(data: { name: string; color: string; locked?: boolean }): P
 }
 
 // The flags have to match on the way out, or the browser keeps the cookie.
-const COOKIE = {
-  httpOnly: true,
-  sameSite: "lax" as const,
-  path: "/",
-  secure: process.env["NODE_ENV"] === "production",
-};
+function getCookieOptions() {
+  const override = process.env["SC_COOKIE_SECURE"]?.trim().toLowerCase();
+  let secure: boolean;
+  if (override === "true" || override === "1") {
+    secure = true;
+  } else if (override === "false" || override === "0") {
+    secure = false;
+  } else {
+    try {
+      secure = getRequestProtocol({ xForwardedProto: true }) === "https";
+    } catch {
+      secure = process.env["NODE_ENV"] === "production";
+    }
+  }
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    path: "/",
+    secure,
+  };
+}
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Pick a colour");
 const name = z.string().trim().min(1, "Pick a name").max(40, "Keep it under 40 characters");
@@ -90,7 +105,7 @@ export const login = createServerFn({ method: "POST" })
         body: JSON.stringify(data),
       });
       // httpOnly, so no script running in the page can lift the session token.
-      setCookie(SESSION_COOKIE, result.token, { ...COOKIE, maxAge: SESSION_MAX_AGE });
+      setCookie(SESSION_COOKIE, result.token, { ...getCookieOptions(), maxAge: SESSION_MAX_AGE });
       return { ok: true, viewer: result.account };
     } catch (error) {
       if (isServiceReachableError(error)) {
@@ -122,7 +137,7 @@ export const logout = createServerFn({ method: "POST" }).handler(
     } catch {
       // A token the service already forgot still has to leave the browser.
     }
-    deleteCookie(SESSION_COOKIE, COOKIE);
+    deleteCookie(SESSION_COOKIE, getCookieOptions());
     return { ok: true };
   },
 );
@@ -134,7 +149,7 @@ export const getViewer = createServerFn({ method: "GET" }).handler(
       return await serviceFetch<Viewer>("/auth/me");
     } catch (error) {
       if (error instanceof ServiceError && error.status === 401) {
-        deleteCookie(SESSION_COOKIE, COOKIE);
+        deleteCookie(SESSION_COOKIE, getCookieOptions());
       }
       return null;
     }

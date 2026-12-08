@@ -47,13 +47,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  clearAllHistory,
+  clearAllLibrary,
   createAccount,
   deleteAccount,
   listAccounts,
   resetPassword,
   updateAccount,
 } from "@/lib/auth.functions";
-import { clearAllHistory, clearAllLibrary } from "@/lib/library.functions";
 import type { AccountRow, Role } from "@/lib/auth/types";
 import {
   checkDomainRedirect,
@@ -135,7 +136,11 @@ function AdminPage() {
       if (result.checked) {
         await queryClient.invalidateQueries({ queryKey: domainSettingsQuery.queryKey });
         if (result.redirected) {
-          const newDomain = result.vixsrc?.currentDomain ?? result.currentDomain ?? result.currentVixsrcDomain ?? "";
+          const newDomain =
+            result.vixsrc?.currentDomain ??
+            result.currentDomain ??
+            result.currentVixsrcDomain ??
+            "";
           setRedirectMessage({
             type: "success",
             text: t("admin_domainsRedirectDetectedVixsrc").replace("{domain}", newDomain),
@@ -276,7 +281,11 @@ function AdminPage() {
     const libraryResult = await clearAllLibrary();
     if (!historyResult.ok || !libraryResult.ok) {
       setError(
-        (!historyResult.ok ? historyResult.message : libraryResult.message) ?? t("misc_error"),
+        !historyResult.ok
+          ? historyResult.message
+          : !libraryResult.ok
+            ? libraryResult.message
+            : t("misc_error"),
       );
       setClearingAll(false);
       return;

@@ -7,8 +7,10 @@ broadcast events (play, pause, seek, sync drift corrections, media change, and c
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
+import os
 import secrets
 import string
 import time
@@ -21,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator
 from auth import bearer, current_account, current_session, Session, token_hash
 from db import connect, now
 from security import (
+    CONTROL_CHARS_RE,
     create_ws_ticket,
     limit_requests,
     sanitize_avatar_url,
@@ -38,6 +41,28 @@ router = APIRouter(prefix="/party", tags=["watch-party"])
 MAX_ACTIVE_ROOMS = 500
 MAX_ROOM_MEMBERS = 50
 MAX_WS_MESSAGE_CHARS = 8192
+MAX_WS_CONNECTIONS_PER_IP = 20
+
+_ws_connections_per_ip: Dict[str, int] = collections.defaultdict(int)
+
+
+def _ws_client_ip(websocket: WebSocket) -> str:
+    client_host = websocket.client.host if websocket.client else "unknown"
+    trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or client_host in (
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    )
+    if trust_proxy:
+        xff = websocket.headers.get("x-forwarded-for")
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+        xri = websocket.headers.get("x-real-ip")
+        if xri:
+            return xri.strip()[:64]
+    return client_host[:64]
 
 
 # --------------------------------------------------------------------------- #
@@ -591,7 +616,8 @@ async def apply_room_event(
         return None
 
     elif event_type == "CHAT":
-        text = str(msg.get("text", "")).strip()[:500]
+        raw_text = CONTROL_CHARS_RE.sub("", str(msg.get("text", "")))
+        text = raw_text.strip()[:500]
         if text:
             now_ms = int(time.time() * 1000)
             chat_msg = {
@@ -665,7 +691,7 @@ async def get_party_endpoint(code: str):
     return room.get_room_state_dict()
 
 
-@router.post("/{code}/event")
+@router.post("/{code}/event", dependencies=[Depends(limit_requests("party_event", 60, 60.0))])
 async def post_party_event_endpoint(
     code: str,
     body: Dict[str, Any],
@@ -705,7 +731,7 @@ async def post_party_event_endpoint(
     }
 
 
-@router.get("/{code}/poll")
+@router.get("/{code}/poll", dependencies=[Depends(limit_requests("party_poll", 120, 60.0))])
 async def poll_party_endpoint(
     code: str,
     since: float = Query(default=0.0),
@@ -795,122 +821,149 @@ async def handle_party_websocket(
     guest_avatar: Optional[str] = None,
 ):
     """Handles real-time synchronization between participants in a watch party."""
-    await websocket.accept()
-
-    # 1. Authenticate user from query param, cookies, or initial AUTH message
-    account = None
-    if token:
-        account = get_account_from_token(token)
-
-    if not account:
-        cookie_token = websocket.cookies.get("streamapp_session")
-        if cookie_token:
-            account = get_account_from_token(cookie_token)
-
-    if not account:
-        try:
-            raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.8)
-            msg = json.loads(raw)
-            if msg.get("type") == "AUTH" and msg.get("token"):
-                account = get_account_from_token(msg["token"])
-            elif msg.get("type") == "AUTH":
-                guest_id = guest_id or msg.get("guestId")
-                guest_name = guest_name or msg.get("guestName")
-                guest_color = guest_color or msg.get("guestColor")
-                guest_avatar = guest_avatar or msg.get("guestAvatar")
-        except Exception:
-            pass
-
-    # 2. Join the room
-    clean_code = code.upper().strip()
-    room = await party_manager.get_room(clean_code)
-    if not room:
-        await websocket.send_text(json.dumps({"type": "ERROR", "message": "Room not found"}))
-        await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
+    ws_ip = _ws_client_ip(websocket)
+    if ws_ip != "testclient" and _ws_connections_per_ip[ws_ip] >= MAX_WS_CONNECTIONS_PER_IP:
+        await websocket.close(code=1008, reason="Too many WebSocket connections")
         return
 
-    # Resolve participant with room context (handles both guests and multi-device same-account)
-    account = resolve_party_participant(
-        account=account if (account and not account.get("isGuest")) else None,
-        guest_id=guest_id,
-        guest_name=guest_name,
-        guest_color=guest_color,
-        guest_avatar=guest_avatar,
-        room=room,
-    )
+    _ws_connections_per_ip[ws_ip] += 1
+    await websocket.accept()
 
-    account_id = account["id"]
-    await room.ensure_member(account)
-    async with room.lock:
-        if account_id not in room.connections:
-            room.connections[account_id] = set()
-        room.connections[account_id].add(websocket)
-
-    log.info("User %s (%s) connected to party %s via WebSocket", account["name"], account_id, clean_code)
-
-    # 3. Send initial room state (including chat history) to the newly joined client
-    await websocket.send_text(json.dumps({
-        "type": "ROOM_STATE",
-        "data": room.get_room_state_dict(),
-        "yourAccountId": account_id,
-    }))
-
-    # 4. Event loop
     try:
-        while True:
-            data_text = await websocket.receive_text()
-            if len(data_text) > MAX_WS_MESSAGE_CHARS:
-                continue
+        # 1. Authenticate user from query param, cookies, or initial AUTH message
+        account = None
+        if token:
+            account = get_account_from_token(token)
+
+        if not account:
+            cookie_token = websocket.cookies.get("streamapp_session")
+            if cookie_token:
+                account = get_account_from_token(cookie_token)
+
+        if not account:
             try:
-                msg = json.loads(data_text)
-                if not isinstance(msg, dict):
-                    continue
+                raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.8)
+                msg = json.loads(raw)
+                if msg.get("type") == "AUTH" and msg.get("token"):
+                    account = get_account_from_token(msg["token"])
+                elif msg.get("type") == "AUTH":
+                    guest_id = guest_id or msg.get("guestId")
+                    guest_name = guest_name or msg.get("guestName")
+                    guest_color = guest_color or msg.get("guestColor")
+                    guest_avatar = guest_avatar or msg.get("guestAvatar")
             except Exception:
-                continue
+                pass
 
-            event_type = msg.get("type")
-            exclude_ws = account_id if event_type in ("PLAY", "PAUSE", "SEEK", "SYNC_TICK") else None
-            await apply_room_event(room, account, msg, exclude_ws_account_id=exclude_ws)
+        # 2. Join the room
+        clean_code = code.upper().strip()
+        try:
+            room = await party_manager.get_room(clean_code)
+        except HTTPException:
+            room = None
+        if not room:
+            await websocket.send_text(json.dumps({"type": "ERROR", "message": "Room not found"}))
+            await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
+            return
 
-    except WebSocketDisconnect:
-        pass
-    except Exception as exc:
-        log.warning("WebSocket exception for %s in room %s: %s", account["name"], clean_code, exc)
-    finally:
+        # Resolve participant with room context (handles both guests and multi-device same-account)
+        account = resolve_party_participant(
+            account=account if (account and not account.get("isGuest")) else None,
+            guest_id=guest_id,
+            guest_name=guest_name,
+            guest_color=guest_color,
+            guest_avatar=guest_avatar,
+            room=room,
+        )
+
+        account_id = account["id"]
+        await room.ensure_member(account)
         async with room.lock:
-            if account_id in room.connections:
-                room.connections[account_id].discard(websocket)
-                if not room.connections[account_id]:
-                    del room.connections[account_id]
-                    # Only remove from members if not active via HTTP
-                    has_recent_http = (time.time() - room.member_last_seen.get(account_id, 0)) < 30.0
-                    if not has_recent_http and len(room.members) > 1:
-                        room.members.pop(account_id, None)
+            if account_id not in room.connections:
+                room.connections[account_id] = set()
+            room.connections[account_id].add(websocket)
 
-            # If host disconnected and other active connections exist, elect new host
-            if account_id == room.host_id and room.connections:
-                active_account_ids = list(room.connections.keys())
-                if active_account_ids:
-                    next_host_id = active_account_ids[0]
-                    room.host_id = next_host_id
-                    if next_host_id in room.members:
-                        room.members[next_host_id]["isHost"] = True
-                        log.info("Elected new host %s for room %s", room.members[next_host_id]["name"], clean_code)
-                        await room.broadcast({
-                            "type": "HOST_CHANGED",
-                            "newHostId": next_host_id,
-                            "members": list(room.members.values()),
-                        })
+        log.info("User %s (%s) connected to party %s via WebSocket", account["name"], account_id, clean_code)
 
-        log.info("User %s disconnected from party %s WebSocket", account["name"], clean_code)
+        # 3. Send initial room state (including chat history) to the newly joined client
+        await websocket.send_text(json.dumps({
+            "type": "ROOM_STATE",
+            "data": room.get_room_state_dict(),
+            "yourAccountId": account_id,
+        }))
 
-        # Notify remaining members
-        await room.broadcast({
-            "type": "MEMBER_LEFT",
-            "memberId": account_id,
-            "members": list(room.members.values()),
-        })
+        # 4. Event loop with per-WebSocket sliding-window message rate limit
+        ws_msg_times: collections.deque[float] = collections.deque()
+        try:
+            while True:
+                data_text = await websocket.receive_text()
+                now_mono = time.monotonic()
+                while ws_msg_times and ws_msg_times[0] <= now_mono - 10.0:
+                    ws_msg_times.popleft()
+                if len(ws_msg_times) >= 100:
+                    await websocket.close(code=1008, reason="WebSocket message flood")
+                    break
+                if len(ws_msg_times) >= 40:
+                    ws_msg_times.append(now_mono)
+                    continue
+                ws_msg_times.append(now_mono)
 
-        # Remove room after grace period if completely empty
-        if not room.connections:
-            asyncio.create_task(party_manager.remove_room_if_empty(clean_code, delay_seconds=120.0))
+                if len(data_text) > MAX_WS_MESSAGE_CHARS:
+                    continue
+                try:
+                    msg = json.loads(data_text)
+                    if not isinstance(msg, dict):
+                        continue
+                except Exception:
+                    continue
+
+                event_type = msg.get("type")
+                exclude_ws = account_id if event_type in ("PLAY", "PAUSE", "SEEK", "SYNC_TICK") else None
+                await apply_room_event(room, account, msg, exclude_ws_account_id=exclude_ws)
+
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            log.warning("WebSocket exception for %s in room %s: %s", account["name"], clean_code, exc)
+        finally:
+            async with room.lock:
+                if account_id in room.connections:
+                    room.connections[account_id].discard(websocket)
+                    if not room.connections[account_id]:
+                        del room.connections[account_id]
+                        # Only remove from members if not active via HTTP
+                        has_recent_http = (time.time() - room.member_last_seen.get(account_id, 0)) < 30.0
+                        if not has_recent_http and len(room.members) > 1:
+                            room.members.pop(account_id, None)
+
+                # If host disconnected and other active connections exist, elect new host
+                if account_id == room.host_id and room.connections:
+                    active_account_ids = list(room.connections.keys())
+                    if active_account_ids:
+                        next_host_id = active_account_ids[0]
+                        room.host_id = next_host_id
+                        if next_host_id in room.members:
+                            room.members[next_host_id]["isHost"] = True
+                            log.info("Elected new host %s for room %s", room.members[next_host_id]["name"], clean_code)
+                            await room.broadcast({
+                                "type": "HOST_CHANGED",
+                                "newHostId": next_host_id,
+                                "members": list(room.members.values()),
+                            })
+
+            log.info("User %s disconnected from party %s WebSocket", account["name"], clean_code)
+
+            # Notify remaining members
+            await room.broadcast({
+                "type": "MEMBER_LEFT",
+                "memberId": account_id,
+                "members": list(room.members.values()),
+            })
+
+            # Remove room after grace period if completely empty
+            if not room.connections:
+                asyncio.create_task(party_manager.remove_room_if_empty(clean_code, delay_seconds=120.0))
+    finally:
+        if _ws_connections_per_ip[ws_ip] <= 1:
+            _ws_connections_per_ip.pop(ws_ip, None)
+        else:
+            _ws_connections_per_ip[ws_ip] -= 1

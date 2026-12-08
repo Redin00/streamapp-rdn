@@ -51,7 +51,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -73,10 +73,12 @@ from db import (
 from library import router as library_router
 from security import (
     SecurityHeadersMiddleware,
+    WAFMiddleware,
     is_safe_public_hostname,
     limit_requests,
     resolve_safe_upload_path,
     validate_safe_external_url,
+    verify_hostname_not_private_ip,
 )
 from watch_party import router as party_router, handle_party_websocket
 
@@ -106,7 +108,11 @@ TMDB_BASE_URL = "https://api.themoviedb.org/3"
 
 VIXSRC_DOMAIN = ""
 CACHE_TTL = int(os.environ.get("SC_CACHE_TTL", "1800"))
-CORS_ORIGINS = os.environ.get("SC_CORS_ORIGINS", "*").split(",")
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get("SC_CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+] or ["*"]
 
 MODERN_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -310,20 +316,52 @@ def check_vixsrc_redirect(target_domain: Optional[str] = None, force: bool = Fal
         }
     _last_vixsrc_redirect_check = now_t
 
+    if not is_safe_public_hostname(current, extra_blocked=BLOCKED_HOST_PATTERNS) or not verify_hostname_not_private_ip(current):
+        return {
+            "checked": False,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": VIXSRC_DOMAIN,
+            "error": "Current domain is unsafe or resolves to a private IP",
+        }
+
     headers = {**DEFAULT_BROWSER_HEADERS}
     res = None
     last_err: Optional[Exception] = None
+    max_hops = 5
 
     for scheme in ("https", "http"):
         url = f"{scheme}://{current}"
         try:
-            res = requests.get(url, headers=headers, timeout=10, allow_redirects=True)
+            for _ in range(max_hops):
+                res = requests.get(url, headers=headers, timeout=10, allow_redirects=False)
+                if res.status_code in (301, 302, 303, 307, 308) and res.headers.get("location"):
+                    next_url = urljoin(url, res.headers["location"])
+                    parsed_next = urlparse(next_url)
+                    hop_host = (parsed_next.hostname or "").strip().lower()
+                    if (
+                        parsed_next.scheme.lower() not in ("http", "https")
+                        or not is_safe_public_hostname(hop_host, extra_blocked=BLOCKED_HOST_PATTERNS)
+                        or not verify_hostname_not_private_ip(hop_host)
+                    ):
+                        return {
+                            "checked": True,
+                            "redirected": False,
+                            "previousDomain": current,
+                            "currentDomain": current,
+                            "error": f"Redirected to untrusted or blocked host: {hop_host or next_url}",
+                        }
+                    url = next_url
+                    continue
+                break
             break
         except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as exc:
             last_err = exc
+            res = None
             continue
         except requests.RequestException as exc:
             last_err = exc
+            res = None
             break
 
     if res is None:
@@ -338,7 +376,7 @@ def check_vixsrc_redirect(target_domain: Optional[str] = None, force: bool = Fal
     final_host = urlparse(res.url).netloc.split(":")[0].strip().lower()
     if final_host and final_host != current:
         content_sample = res.text[:2000] if hasattr(res, "text") else ""
-        if _is_valid_vixsrc_redirect(final_host, content_sample):
+        if _is_valid_vixsrc_redirect(final_host, content_sample) and verify_hostname_not_private_ip(final_host):
             log.info("Vixsrc redirect detected: %s -> %s", current, final_host)
             set_setting("vixsrc_domain", final_host)
             configure_domains(final_host)
@@ -416,12 +454,13 @@ app = FastAPI(
     openapi_url="/openapi.json" if _DOCS_ENABLED else None,
 )
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(WAFMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
-    expose_headers=["Retry-After"],
+    expose_headers=["Retry-After", "X-WAF-Block"],
 )
 app.include_router(auth_router)
 app.include_router(library_router)
@@ -771,7 +810,7 @@ def resolve_playlist(
         raise RuntimeError("playback host returned no embed source")
 
     embed_url = src if src.startswith("http") else base + src
-    embed_url = validate_safe_external_url(embed_url, extra_blocked=BLOCKED_HOST_PATTERNS)
+    embed_url = validate_safe_external_url(embed_url, extra_blocked=BLOCKED_HOST_PATTERNS, check_dns=True)
     try:
         page_res = vixsrc_session.get(embed_url, headers={"referer": referer}, timeout=20)
         page = page_res.text
@@ -791,7 +830,7 @@ def resolve_playlist(
             base = f"https://{VIXSRC_DOMAIN}"
             referer = f"{base}/{kind}/{tmdb_id}{suffix}"
             embed_url = src if src.startswith("http") else base + src
-            embed_url = validate_safe_external_url(embed_url, extra_blocked=BLOCKED_HOST_PATTERNS)
+            embed_url = validate_safe_external_url(embed_url, extra_blocked=BLOCKED_HOST_PATTERNS, check_dns=True)
             page_res = vixsrc_session.get(embed_url, headers={"referer": referer}, timeout=20)
             page = page_res.text
         else:
@@ -850,6 +889,8 @@ class DomainSettings(BaseModel):
             raise ValueError("domain must be a hostname without a scheme or path")
         if not is_safe_public_hostname(value, extra_blocked=BLOCKED_HOST_PATTERNS):
             raise ValueError("domain must be a valid public hostname (private IPs and internal hosts are forbidden)")
+        if not verify_hostname_not_private_ip(value):
+            raise ValueError("domain resolves to a private or non-public IP address")
         return value
 
 
@@ -1004,7 +1045,7 @@ def latest():
         raise HTTPException(status_code=502, detail="TMDB latest failed")
 
 
-@app.get("/title/{content_id}")
+@app.get("/title/{content_id}", dependencies=[Depends(limit_requests("title_detail", 90, 60.0))])
 def title(content_id: str):
     """Fetch title details, cast, trailers, and seasons/episodes."""
     if len(content_id) > 200:

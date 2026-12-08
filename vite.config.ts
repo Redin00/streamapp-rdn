@@ -66,8 +66,8 @@ export default defineConfig(({ command, mode }) => {
         // nitro/vite builds from this
         server: { entry: "server" },
       }),
-      // Deploy target for production builds only.
-      ...(command === "build" ? [nitro({ defaultPreset: "cloudflare-module" })] : []),
+      // Deploy target for production builds only (override with NITRO_PRESET=cloudflare-module for Cloudflare).
+      ...(command === "build" ? [nitro({ defaultPreset: "node-server" })] : []),
       viteReact(),
     ],
   };

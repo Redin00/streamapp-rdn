@@ -34,6 +34,20 @@ Verify the service:
 curl localhost:8000/health
 ```
 
+## Production & Tests
+
+Run in production with a single worker (to keep in-memory Watch Party rooms, WAF strike counters, and rate-limit state consistent):
+
+```bash
+uvicorn main:app --host 0.0.0.0 --port 8000 --no-server-header --limit-concurrency 200 --timeout-keep-alive 15
+```
+
+Run the automated security and backend test suite:
+
+```bash
+PYTHONPATH=. pytest -v
+```
+
 ## Or with Docker
 
 ```bash

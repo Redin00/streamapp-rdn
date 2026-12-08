@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import { forwardClientIp } from "./service";
 import { mockStats, mockTitles, toSummary } from "./streaming/mock";
 import type {
   LibraryStats,
@@ -27,8 +28,11 @@ async function upstream<T>(path: string): Promise<T | null> {
   const base = process.env["STREAMING_API_URL"];
   if (!base) return null;
   try {
+    const headers = new Headers({ accept: "application/json" });
+    forwardClientIp(headers);
     const res = await fetch(`${base.replace(/\/$/, "")}${path}`, {
-      headers: { accept: "application/json" },
+      headers,
+      signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) return null;
     return (await res.json()) as T;

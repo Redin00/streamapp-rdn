@@ -36,8 +36,9 @@ function NotFoundComponent() {
 
 function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   const router = useRouter();
+  const showDiagnostic = !import.meta.env.PROD;
   const diag =
-    typeof window !== "undefined"
+    showDiagnostic && typeof window !== "undefined"
       ? ((window as unknown as { __HERMES_ERROR_DUMP__?: string }).__HERMES_ERROR_DUMP__ ?? "")
       : "";
 
@@ -47,9 +48,11 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
           This page didn't load
         </h1>
-        <pre className="mt-2 text-left text-xs text-destructive bg-muted/50 p-3 rounded mb-3 max-h-48 overflow-auto">
-          {diag || error.message}
-        </pre>
+        {showDiagnostic ? (
+          <pre className="mt-2 text-left text-xs text-destructive bg-muted/50 p-3 rounded mb-3 max-h-48 overflow-auto">
+            {diag || error.message}
+          </pre>
+        ) : null}
         <p className="mt-2 text-sm text-muted-foreground">
           Something went wrong on our end. You can try refreshing or head back home.
         </p>
@@ -136,6 +139,7 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   useEffect(() => {
+    if (import.meta.env.PROD) return;
     const diag: string[] = [];
     const capture = (e: unknown) => {
       const msg = e instanceof Error ? (e.stack ?? e.message) : String(e);

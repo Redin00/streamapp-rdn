@@ -1,4 +1,4 @@
-import { getCookie } from "@tanstack/react-start/server";
+import { getCookie, getRequestIP } from "@tanstack/react-start/server";
 
 /**
  * Client for the Python service's authenticated endpoints, used by the server
@@ -40,6 +40,20 @@ export function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong";
 }
 
+export function forwardClientIp(headers: Headers): void {
+  if (headers.has("x-forwarded-for")) return;
+  try {
+    const trustProxy =
+      process.env["WAF_TRUST_PROXY"] === "1" || process.env["SC_TRUST_PROXY"] === "1";
+    const ip = getRequestIP({ xForwardedFor: trustProxy });
+    if (ip) {
+      headers.set("x-forwarded-for", ip);
+    }
+  } catch {
+    // Request context unavailable (e.g., outside an HTTP request)
+  }
+}
+
 export async function serviceFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const port = process.env["SC_PORT"] || "8000";
   const base = process.env["STREAMING_API_URL"] || `http://localhost:${port}`;
@@ -49,6 +63,7 @@ export async function serviceFetch<T>(path: string, init?: RequestInit): Promise
   if (init?.body && !(init.body instanceof FormData)) {
     headers.set("content-type", "application/json");
   }
+  forwardClientIp(headers);
   const token = getCookie(SESSION_COOKIE);
   if (token) headers.set("authorization", `Bearer ${token}`);
 

@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import type { LibraryItem, MutationResult, WatchEntry } from "./auth/types";
-import { messageFor, serviceFetch } from "./service";
+import { ServiceError, messageFor, serviceFetch } from "./service";
 import type { TitleSummary } from "./streaming/types";
 
 // Mirrors TitleSummary. The snapshot is built by our own catalogue calls and the
@@ -292,14 +292,21 @@ export const formatWatchPosition = (marker: number): string => {
   return `${mins} min ${secs} sec`;
 };
 
-/** Reset the entire watch-tracking state (dev / testing helper). */
+/** Admin-only: wipe every account's watch history. */
 export const clearAllHistory = createServerFn({ method: "POST" }).handler(
   async (): Promise<{ ok: boolean; message?: string }> => {
     try {
-      mockHistory.length = 0;
+      await serviceFetch<void>("/history/clear-all", { method: "DELETE" });
       return { ok: true };
     } catch (error) {
-      return { ok: false, message: messageFor(error) };
+      if (
+        (error instanceof ServiceError && error.status > 0) ||
+        process.env["NODE_ENV"] === "production"
+      ) {
+        return { ok: false, message: messageFor(error) };
+      }
+      mockHistory.length = 0;
+      return { ok: true };
     }
   },
 );
@@ -343,14 +350,21 @@ export const removeWatchMarker = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-/** Clear the whole library mock store (admin helper). */
+/** Admin-only: wipe every account's saved library. */
 export const clearAllLibrary = createServerFn({ method: "POST" }).handler(
   async (): Promise<{ ok: boolean; message?: string }> => {
     try {
-      mockLibrary.length = 0;
+      await serviceFetch<void>("/library/clear-all", { method: "DELETE" });
       return { ok: true };
     } catch (error) {
-      return { ok: false, message: messageFor(error) };
+      if (
+        (error instanceof ServiceError && error.status > 0) ||
+        process.env["NODE_ENV"] === "production"
+      ) {
+        return { ok: false, message: messageFor(error) };
+      }
+      mockLibrary.length = 0;
+      return { ok: true };
     }
   },
 );

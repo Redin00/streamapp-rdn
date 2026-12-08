@@ -95,6 +95,20 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(candidate.hex(), digest)
 
 
+# Dummy hash used during login when accountId is unknown to eliminate timing side-channels.
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
+def _resolve_public_base(request: Request) -> str:
+    if SC_BASE_URL:
+        return SC_BASE_URL.rstrip("/")
+    netloc = (request.base_url.netloc or "").strip()
+    if any(ch in netloc for ch in (" ", "\t", "\r", "\n", "@", "/", "\\")):
+        netloc = "localhost:8000"
+    scheme = "https" if request.base_url.scheme == "https" else "http"
+    return f"{scheme}://{netloc}".rstrip("/")
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -283,7 +297,7 @@ def _admin_count(conn) -> int:
 # --------------------------------------------------------------------------- #
 
 
-@router.get("/auth/profiles")
+@router.get("/auth/profiles", dependencies=[Depends(limit_requests("auth_profiles", 60, 60.0))])
 def profiles() -> List[Dict[str, Any]]:
     """Public, by design: this is the Netflix-style profile picker."""
     stamp = now()
@@ -334,8 +348,9 @@ def login(body: LoginRequest) -> Dict[str, Any]:
         row = dict(found) if found else None
 
         if row is None:
-            # Same message as a wrong password: otherwise the picker leaks which
-            # account ids exist.
+            # Run PBKDF2 against a dummy hash so unknown accountIds take the same
+            # time as wrong passwords, preventing timing-based account enumeration.
+            verify_password(body.password, _DUMMY_PASSWORD_HASH)
             failure = HTTPException(status_code=401, detail={"message": "Wrong password"})
         elif _locked(row, stamp):
             failure = HTTPException(
@@ -499,7 +514,7 @@ def update_account(
     return admin_account_view(updated)
 
 
-@router.post("/auth/me/password")
+@router.post("/auth/me/password", dependencies=[Depends(limit_requests("auth_password", 5, 300.0))])
 def change_own_password(
     body: PasswordReset, account: Dict[str, Any] = Depends(current_account)
 ) -> Dict[str, Any]:
@@ -551,7 +566,7 @@ def change_own_picture_url(
     return {"id": row["id"], "profilePicture": row.get("profile_picture")}
 
 
-@router.post("/auth/me/picture/upload")
+@router.post("/auth/me/picture/upload", dependencies=[Depends(limit_requests("picture_upload", 10, 300.0))])
 def change_own_picture_upload(
     request: Request,
     file: UploadFile = File(...),
@@ -608,7 +623,7 @@ def change_own_picture_upload(
 
     # Build the public URL the dashboard will use.
     # Strip trailing slash so the user can set SC_BASE_URL with or without one.
-    base = (SC_BASE_URL or f"{request.base_url.scheme}://{request.base_url.netloc}").rstrip("/")
+    base = _resolve_public_base(request)
     picture_url = f"{base}/profile-pictures/{stored_name}"
 
     with connect() as conn:
@@ -683,7 +698,7 @@ def admin_set_picture_url(
     return {"id": row["id"], "profilePicture": row.get("profile_picture")}
 
 
-@router.post("/accounts/{account_id}/picture/upload")
+@router.post("/accounts/{account_id}/picture/upload", dependencies=[Depends(limit_requests("admin_picture_upload", 20, 300.0))])
 def admin_set_picture_upload(
     request: Request,
     account_id: int,
@@ -738,7 +753,7 @@ def admin_set_picture_upload(
         out_path = resolve_safe_upload_path(UPLOAD_DIR, stored_name)
         clean_img.save(out_path, format=orig_format, optimize=True)
         # Strip trailing slash so the user can set SC_BASE_URL with or without one.
-        base = (SC_BASE_URL or f"{request.base_url.scheme}://{request.base_url.netloc}").rstrip("/")
+        base = _resolve_public_base(request)
         picture_url = f"{base}/profile-pictures/{stored_name}"
 
         conn.execute(
