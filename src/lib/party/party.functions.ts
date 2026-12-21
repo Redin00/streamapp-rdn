@@ -46,20 +46,18 @@ export const getPartyConnectionInfo = createServerFn({ method: "GET" }).handler(
   return { token, scBaseUrl, scPort };
 });
 
-export const getPartyToken = createServerFn({ method: "GET" }).handler(async () => {
-  return await fetchShortLivedWsTicket();
-});
-
 export const createPartyRoom = createServerFn({ method: "POST" })
-  .validator((data: {
-    media: PartyMedia;
-    initialTime?: number | undefined;
-    isPlaying?: boolean | undefined;
-    guestId?: string | undefined;
-    guestName?: string | undefined;
-    guestColor?: string | undefined;
-    guestAvatar?: string | null | undefined;
-  }) => createPartySchema.parse(data))
+  .validator(
+    (data: {
+      media: PartyMedia;
+      initialTime?: number | undefined;
+      isPlaying?: boolean | undefined;
+      guestId?: string | undefined;
+      guestName?: string | undefined;
+      guestColor?: string | undefined;
+      guestAvatar?: string | null | undefined;
+    }) => createPartySchema.parse(data),
+  )
   .handler(async ({ data }): Promise<{ ok: boolean; room?: WatchPartyRoom; message?: string }> => {
     try {
       const result = await serviceFetch<WatchPartyRoom>("/party/create", {
@@ -74,9 +72,7 @@ export const createPartyRoom = createServerFn({ method: "POST" })
   });
 
 export const getPartyRoom = createServerFn({ method: "GET" })
-  .validator((data: { code: string }) =>
-    z.object({ code: z.string().min(1) }).parse(data),
-  )
+  .validator((data: { code: string }) => z.object({ code: z.string().min(1) }).parse(data))
   .handler(async ({ data }): Promise<{ ok: boolean; room?: WatchPartyRoom; message?: string }> => {
     try {
       const result = await serviceFetch<WatchPartyRoom>(`/party/${encodeURIComponent(data.code)}`, {
@@ -89,22 +85,25 @@ export const getPartyRoom = createServerFn({ method: "GET" })
   });
 
 export const sendPartyEvent = createServerFn({ method: "POST" })
-  .validator((data: {
-    code: string;
-    event: Record<string, unknown>;
-    guestId?: string | undefined;
-    guestName?: string | undefined;
-    guestColor?: string | undefined;
-    guestAvatar?: string | null | undefined;
-  }) =>
-    z.object({
-      code: z.string().min(1),
-      event: z.record(z.unknown()),
-      guestId: z.string().optional(),
-      guestName: z.string().optional(),
-      guestColor: z.string().optional(),
-      guestAvatar: z.string().nullable().optional(),
-    }).parse(data),
+  .validator(
+    (data: {
+      code: string;
+      event: Record<string, unknown>;
+      guestId?: string | undefined;
+      guestName?: string | undefined;
+      guestColor?: string | undefined;
+      guestAvatar?: string | null | undefined;
+    }) =>
+      z
+        .object({
+          code: z.string().min(1),
+          event: z.record(z.unknown()),
+          guestId: z.string().optional(),
+          guestName: z.string().optional(),
+          guestColor: z.string().optional(),
+          guestAvatar: z.string().nullable().optional(),
+        })
+        .parse(data),
   )
   .handler(async ({ data }): Promise<{ ok: boolean; room?: WatchPartyRoom; message?: string }> => {
     try {
@@ -129,41 +128,46 @@ export const sendPartyEvent = createServerFn({ method: "POST" })
   });
 
 export const pollPartyRoom = createServerFn({ method: "GET" })
-  .validator((data: {
-    code: string;
-    since?: number | undefined;
-    guestId?: string | undefined;
-    guestName?: string | undefined;
-    guestColor?: string | undefined;
-    guestAvatar?: string | null | undefined;
-  }) =>
-    z.object({
-      code: z.string().min(1),
-      since: z.number().default(0),
-      guestId: z.string().optional(),
-      guestName: z.string().optional(),
-      guestColor: z.string().optional(),
-      guestAvatar: z.string().nullable().optional(),
-    }).parse(data),
+  .validator(
+    (data: {
+      code: string;
+      since?: number | undefined;
+      guestId?: string | undefined;
+      guestName?: string | undefined;
+      guestColor?: string | undefined;
+      guestAvatar?: string | null | undefined;
+    }) =>
+      z
+        .object({
+          code: z.string().min(1),
+          since: z.number().default(0),
+          guestId: z.string().optional(),
+          guestName: z.string().optional(),
+          guestColor: z.string().optional(),
+          guestAvatar: z.string().nullable().optional(),
+        })
+        .parse(data),
   )
-  .handler(async ({ data }): Promise<{ ok: boolean; data?: PartyPollResponse; message?: string }> => {
-    try {
-      const query = new URLSearchParams();
-      query.set("since", String(data.since || 0));
-      if (data.guestId) query.set("guest_id", data.guestId);
-      if (data.guestName) query.set("guest_name", data.guestName);
-      if (data.guestColor) query.set("guest_color", data.guestColor);
-      if (data.guestAvatar) query.set("guest_avatar", data.guestAvatar);
+  .handler(
+    async ({ data }): Promise<{ ok: boolean; data?: PartyPollResponse; message?: string }> => {
+      try {
+        const query = new URLSearchParams();
+        query.set("since", String(data.since || 0));
+        if (data.guestId) query.set("guest_id", data.guestId);
+        if (data.guestName) query.set("guest_name", data.guestName);
+        if (data.guestColor) query.set("guest_color", data.guestColor);
+        if (data.guestAvatar) query.set("guest_avatar", data.guestAvatar);
 
-      const result = await serviceFetch<PartyPollResponse>(
-        `/party/${encodeURIComponent(data.code)}/poll?${query.toString()}`,
-        { method: "GET" },
-      );
-      return { ok: true, data: result };
-    } catch (err) {
-      return { ok: false, message: messageFor(err) };
-    }
-  });
+        const result = await serviceFetch<PartyPollResponse>(
+          `/party/${encodeURIComponent(data.code)}/poll?${query.toString()}`,
+          { method: "GET" },
+        );
+        return { ok: true, data: result };
+      } catch (err) {
+        return { ok: false, message: messageFor(err) };
+      }
+    },
+  );
 
 export const leavePartyRoom = createServerFn({ method: "POST" })
   .validator((data: { code: string; guestId?: string | undefined }) =>
@@ -180,4 +184,3 @@ export const leavePartyRoom = createServerFn({ method: "POST" })
       return { ok: false, message: messageFor(err) };
     }
   });
-

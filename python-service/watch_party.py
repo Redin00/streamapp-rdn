@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator
 
-from auth import bearer, current_account, current_session, Session, token_hash
+from auth import bearer, token_hash
 from db import connect, now
 from security import (
     CONTROL_CHARS_RE,

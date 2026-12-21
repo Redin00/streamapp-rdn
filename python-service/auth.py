@@ -19,7 +19,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Literal, NamedTuple, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File, Form, Request
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 from PIL import Image

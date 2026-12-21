@@ -2,7 +2,6 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 import { forwardClientIp } from "./service";
-import { mockStats, mockTitles, toSummary } from "./streaming/mock";
 import type {
   LibraryStats,
   PlayerConfig,
@@ -11,10 +10,18 @@ import type {
   TitleSummary,
 } from "./streaming/types";
 
+const EMPTY_STATS: LibraryStats = {
+  totalTitles: 0,
+  movies: 0,
+  series: 0,
+  averageScore: 0,
+  genreBreakdown: [],
+  weeklyViews: [],
+};
+
 /**
- * The `streamingcommunity-unofficialapi` package is Python-only, so it cannot run
- * inside this app's runtime. Point STREAMING_API_URL at a small Python service that
- * wraps the library and exposes:
+ * Client for the Python FastAPI streaming service (TMDB metadata + Vixsrc playback).
+ * Expects STREAMING_API_URL to expose:
  *   GET /search?q=...        -> TitleSummary[]
  *   GET /trending            -> TitleSummary[]
  *   GET /latest              -> TitleSummary[]
@@ -22,7 +29,6 @@ import type {
  *   GET /stats               -> LibraryStats
  *   GET /player              -> PlayerConfig
  *   GET /stream              -> StreamSource
- * Until that URL is configured, the sample catalogue below is served instead.
  */
 async function upstream<T>(path: string): Promise<T | null> {
   const base = process.env["STREAMING_API_URL"];
@@ -46,24 +52,15 @@ export const getSourceStatus = createServerFn({ method: "GET" }).handler(async (
 }));
 
 export const getTrending = createServerFn({ method: "GET" }).handler(
-  async (): Promise<TitleSummary[]> => {
-    const live = await upstream<TitleSummary[]>("/trending");
-    return live ?? [...mockTitles].sort((a, b) => b.score - a.score).map(toSummary);
-  },
+  async (): Promise<TitleSummary[]> => (await upstream<TitleSummary[]>("/trending")) ?? [],
 );
 
 export const getLatest = createServerFn({ method: "GET" }).handler(
-  async (): Promise<TitleSummary[]> => {
-    const live = await upstream<TitleSummary[]>("/latest");
-    return live ?? [...mockTitles].sort((a, b) => b.year - a.year).map(toSummary);
-  },
+  async (): Promise<TitleSummary[]> => (await upstream<TitleSummary[]>("/latest")) ?? [],
 );
 
 export const getStats = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LibraryStats> => {
-    const live = await upstream<LibraryStats>("/stats");
-    return live ?? mockStats();
-  },
+  async (): Promise<LibraryStats> => (await upstream<LibraryStats>("/stats")) ?? EMPTY_STATS,
 );
 
 export const searchTitles = createServerFn({ method: "GET" })
@@ -71,25 +68,15 @@ export const searchTitles = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<TitleSummary[]> => {
     const q = data.query.trim();
     if (!q) return [];
-    const live = await upstream<TitleSummary[]>(`/search?q=${encodeURIComponent(q)}`);
-    if (live) return live;
-    const needle = q.toLowerCase();
-    return mockTitles
-      .filter(
-        (t) =>
-          t.name.toLowerCase().includes(needle) ||
-          t.genres.some((g) => g.toLowerCase().includes(needle)),
-      )
-      .map(toSummary);
+    return (await upstream<TitleSummary[]>(`/search?q=${encodeURIComponent(q)}`)) ?? [];
   });
 
 export const getTitle = createServerFn({ method: "GET" })
   .validator((data) => z.object({ id: z.string() }).parse(data))
-  .handler(async ({ data }): Promise<TitleDetail | null> => {
-    const live = await upstream<TitleDetail>(`/title/${encodeURIComponent(data.id)}`);
-    if (live) return live;
-    return mockTitles.find((t) => t.slug === data.id || String(t.id) === data.id) ?? null;
-  });
+  .handler(
+    async ({ data }): Promise<TitleDetail | null> =>
+      await upstream<TitleDetail>(`/title/${encodeURIComponent(data.id)}`),
+  );
 
 export const getPlayerConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<PlayerConfig> => {
@@ -117,7 +104,5 @@ export const getStreamSource = createServerFn({ method: "GET" })
     if (data.season) query.set("s", String(data.season));
     if (data.episode) query.set("e", String(data.episode));
     query.set("lang", data.lang || "it");
-    const live = await upstream<StreamSource>(`/stream?${query}`);
-    if (live) return live;
-    return null;
+    return await upstream<StreamSource>(`/stream?${query}`);
   });

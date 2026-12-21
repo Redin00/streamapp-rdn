@@ -97,11 +97,10 @@ function ensureVenv() {
 
 function ensureDeps(python) {
   if (!FORCE_INSTALL) {
-    const check = spawnSync(
-      python,
-      ["-c", "import fastapi, uvicorn, PIL, dotenv, requests, curl_cffi"],
-      { cwd: PY_DIR, stdio: "pipe" },
-    );
+    const check = spawnSync(python, ["-c", "import fastapi, uvicorn, PIL, dotenv, requests"], {
+      cwd: PY_DIR,
+      stdio: "pipe",
+    });
     if (check.status === 0) {
       log("python", COLOR_PY, "dependencies already installed");
       return;
