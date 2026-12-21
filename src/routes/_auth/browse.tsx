@@ -51,7 +51,9 @@ function Browse() {
       <div>
         <h1 className="font-display text-3xl font-semibold text-foreground">{t("browse_title")}</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {visible.length} titles in the catalogue
+          {t(visible.length === 1 ? "browse_titleCount" : "browse_titlesCount", {
+            count: visible.length,
+          })}
         </p>
       </div>
 

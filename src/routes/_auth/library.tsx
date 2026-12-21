@@ -1,6 +1,7 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { formatDistanceToNow } from "date-fns";
+import { it as itLocale } from "date-fns/locale";
 import { formatWatchPosition } from "@/lib/library.functions";
 import { useState } from "react";
 import { useTranslation } from "@/lib/i18n-hook";
@@ -38,9 +39,11 @@ function LibraryPage() {
   const queryClient = useQueryClient();
   const { data: history } = useSuspenseQuery(historyQuery);
   const { data: library } = useSuspenseQuery(libraryQuery);
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const distanceOptions =
+    locale === "it" ? { addSuffix: true, locale: itLocale } : { addSuffix: true };
 
   async function remove(slug: string) {
     setBusy(slug);
@@ -85,7 +88,7 @@ function LibraryPage() {
         <h1 className="font-display text-3xl font-semibold text-foreground">
           {t("library_title")}
         </h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("library_emptySub")}</p>
+        <p className="mt-1 text-sm text-muted-foreground">{t("library_everythingSavedOrPlayed")}</p>
       </div>
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
@@ -101,7 +104,7 @@ function LibraryPage() {
                 <TitleCard title={item.title} />
                 <div className="flex items-center justify-between gap-2 px-1">
                   <span className="truncate text-[11px] text-muted-foreground">
-                    {t("library_addedAgo")} {formatDistanceToNow(item.addedAt, { addSuffix: true })}
+                    {t("library_addedAgo")} {formatDistanceToNow(item.addedAt, distanceOptions)}
                   </span>
                   <Button
                     variant="ghost"
@@ -132,7 +135,7 @@ function LibraryPage() {
                 <TitleCard title={entry.title} badge={episodeBadge(entry)} />
                 <div className="flex items-center justify-between gap-2 px-1">
                   <p className="truncate text-[11px] text-muted-foreground">
-                    {formatDistanceToNow(entry.watchedAt, { addSuffix: true })}
+                    {formatDistanceToNow(entry.watchedAt, distanceOptions)}
                   </p>
                   {entry.marker > 0 ? (
                     <p className="text-[11px] text-muted-foreground">

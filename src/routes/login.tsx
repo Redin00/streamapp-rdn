@@ -46,7 +46,13 @@ function LoginPage() {
     setSelected(profile);
     setPassword("");
     setError(null);
-    setLocked(profile.locked ? t("auth_error") : null);
+    setLocked(profile.locked ? t("auth_profileLocked") : null);
+  }
+
+  function localizeLoginMessage(message: string) {
+    if (message === "Wrong password") return t("auth_wrongPassword");
+    if (message === "Too many failed attempts") return t("auth_tooManyAttempts");
+    return message;
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -60,13 +66,19 @@ function LoginPage() {
 
     if (!result.ok) {
       if (result.retryAfter !== undefined) {
-        setLocked(`${t("auth_error")} — ${minutesLeft(result.retryAfter)} min.`);
+        setLocked(
+          `${localizeLoginMessage(result.message)} — ${minutesLeft(result.retryAfter)} min.`,
+        );
         void profiles.refetch();
       } else {
+        const base = localizeLoginMessage(result.message);
         setError(
           result.attemptsLeft === undefined
-            ? result.message
-            : `${result.message} · ${result.attemptsLeft} left before this profile locks.`,
+            ? base
+            : `${base} · ${t(
+                result.attemptsLeft === 1 ? "auth_attemptsLeftOne" : "auth_attemptsLeft",
+                { count: result.attemptsLeft },
+              )}`,
         );
       }
       return;
@@ -140,11 +152,6 @@ function LoginPage() {
               onChange={(event) => setPassword(event.target.value)}
               placeholder={t("auth_password")}
             />
-            {profiles.data.length === 1 && profiles.data[0]?.id === 1 && password.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                Demo: use password "admin123" (service unreachable)
-              </p>
-            ) : null}
             {locked ? (
               <p className="flex items-start gap-1.5 text-sm text-destructive">
                 <Lock className="mt-0.5 size-4 shrink-0" />

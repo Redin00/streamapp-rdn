@@ -78,7 +78,7 @@ export function WatchTogetherDialog({
       if (navigator.share) {
         await navigator.share({
           title: `Watch Party (${room.code})`,
-          text: `Unisciti al Watch Party con il codice ${room.code}`,
+          text: t("party_shareText", { code: room.code }),
           url: shareUrl.toString(),
         });
       } else {
@@ -112,7 +112,7 @@ export function WatchTogetherDialog({
             <DialogTitle className="text-xl font-bold">{t("party_title")}</DialogTitle>
           </div>
           <DialogDescription className="text-sm text-muted-foreground">
-            {room ? t("party_syncNotice") : t("auth_subtitle")}
+            {room ? t("party_syncNotice") : t("party_description")}
           </DialogDescription>
         </DialogHeader>
 
@@ -139,7 +139,7 @@ export function WatchTogetherDialog({
                   size="icon"
                   className="size-8 text-muted-foreground hover:text-foreground"
                   onClick={() => void handleCopyCode()}
-                  title="Copia codice stanza"
+                  title={t("party_copyRoomCode")}
                 >
                   {copiedCode ? <Check className="size-4 text-emerald-500" /> : <Copy className="size-4" />}
                 </Button>
@@ -148,7 +148,7 @@ export function WatchTogetherDialog({
                   size="icon"
                   className="size-8 text-muted-foreground hover:text-foreground"
                   onClick={() => void handleShareParty()}
-                  title="Condividi link stanza"
+                  title={t("party_shareRoomLink")}
                 >
                   <Share2 className="size-4" />
                 </Button>
@@ -180,13 +180,13 @@ export function WatchTogetherDialog({
                     <span className="relative inline-flex size-2 rounded-full bg-amber-500"></span>
                   </span>
                   <span className="font-medium text-amber-500">
-                    {isConnecting ? t("party_syncing") : "Connessione..."}
+                    {isConnecting ? t("party_syncing") : t("party_connecting")}
                   </span>
                 </>
               )}
               <span className="text-muted-foreground">•</span>
               <span className="text-muted-foreground">
-                {isHost ? t("party_host") : "Guest"}
+                {isHost ? t("party_host") : t("party_guest")}
               </span>
             </div>
 
@@ -230,7 +230,7 @@ export function WatchTogetherDialog({
                           className="h-4 gap-0.5 px-1 text-[9px] font-semibold"
                         >
                           <Crown className="size-2.5 text-amber-500" />
-                          Host
+                          {t("party_host")}
                         </Badge>
                       ) : null}
                       {isYou ? (
@@ -250,7 +250,7 @@ export function WatchTogetherDialog({
               <ScrollArea className="h-40 rounded-lg border border-border bg-muted/20 p-2.5">
                 {chatMessages.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                    Nessun messaggio ancora. Saluta i tuoi amici!
+                    {t("party_noMessages")}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -336,7 +336,7 @@ export function WatchTogetherDialog({
                   <Input
                     value={inputCode}
                     onChange={(e) => setInputCode(e.target.value.toUpperCase())}
-                    placeholder="e.g. CINE-42"
+                    placeholder={t("party_codePlaceholder")}
                     className="font-mono text-base sm:text-sm uppercase tracking-wider"
                     maxLength={10}
                     autoCapitalize="characters"

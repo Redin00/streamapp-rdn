@@ -72,6 +72,12 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale;
+    }
+  }, [locale]);
+
   const t = useCallback(
     (key: string) => {
       const dict = locale === "it" ? IT : EN;

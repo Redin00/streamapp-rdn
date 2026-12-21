@@ -61,7 +61,7 @@ function SearchPage() {
             value={term}
             onChange={(e) => setTerm(e.target.value)}
             placeholder={t("search_placeholder")}
-            aria-label="Search titles"
+            aria-label={t("search_search")}
             className="w-full rounded-md border border-input bg-card py-2.5 pl-10 pr-3 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary"
           />
         </div>

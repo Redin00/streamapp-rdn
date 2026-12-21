@@ -1,11 +1,13 @@
 import { ChevronDown } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
-import { type Locale, LANGUAGES } from "@/lib/i18n";
+import { LANGUAGES } from "@/lib/i18n";
+import { useTranslation } from "@/lib/i18n-hook";
 import { useLocale } from "@/lib/i18n-provider";
 
 export function LanguageSwitcher() {
   const { locale, setLocale } = useLocale();
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -25,7 +27,7 @@ export function LanguageSwitcher() {
         onClick={() => setOpen(!open)}
         className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 focus:outline-none focus:ring-2 focus:ring-ring"
         type="button"
-        aria-label="Select language"
+        aria-label={t("language_label")}
       >
         <span className="capitalize">{locale}</span>
         <ChevronDown className="size-3 text-muted-foreground" />

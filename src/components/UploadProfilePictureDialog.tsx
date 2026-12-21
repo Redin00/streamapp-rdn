@@ -67,11 +67,15 @@ export function UploadProfilePictureDialog({
 
   const isAdmin = !!account;
   const accountId = account?.id;
-  const displayName = account?.name ?? name ?? "you";
+  const explicitName = account?.name ?? name;
 
-  const description = currentPicture
-    ? t("uploadProfilePicture_description_existing", { name: displayName })
-    : t("uploadProfilePicture_description", { name: displayName });
+  const description = explicitName
+    ? currentPicture
+      ? t("uploadProfilePicture_description_existing_name", { name: explicitName })
+      : t("uploadProfilePicture_description_name", { name: explicitName })
+    : currentPicture
+      ? t("uploadProfilePicture_description_existing")
+      : t("uploadProfilePicture_description");
 
   function clearFile() {
     setFile(null);
@@ -203,7 +207,9 @@ export function UploadProfilePictureDialog({
 
           {filePreview && (
             <div>
-              <Label className="text-xs text-muted-foreground">Preview</Label>
+              <Label className="text-xs text-muted-foreground">
+                {t("uploadProfilePicture_preview")}
+              </Label>
               <div className="mt-1 relative aspect-square w-32 self-center rounded-full border border-border overflow-hidden">
                 <img
                   src={filePreview}

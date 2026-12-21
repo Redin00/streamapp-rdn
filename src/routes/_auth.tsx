@@ -19,10 +19,10 @@ export const Route = createFileRoute("/_auth")({
 });
 
 const NAV = [
-  { to: "/", label: "Dashboard" },
-  { to: "/browse", label: "Browse" },
-  { to: "/search", label: "Search" },
-  { to: "/library", label: "Library" },
+  { to: "/", labelKey: "nav_dashboard" },
+  { to: "/browse", labelKey: "nav_browse" },
+  { to: "/search", labelKey: "nav_search" },
+  { to: "/library", labelKey: "nav_library" },
 ] as const;
 
 function AuthLayout() {
@@ -53,7 +53,7 @@ function AuthLayout() {
               className="flex shrink-0 rounded-md px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:whitespace-normal"
               activeProps={{ className: "bg-secondary text-foreground" }}
             >
-              {item.label}
+              {t(item.labelKey)}
             </Link>
           ))}
           {viewer.role === "admin" ? (
@@ -62,7 +62,7 @@ function AuthLayout() {
               className="flex shrink-0 rounded-md px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:whitespace-normal"
               activeProps={{ className: "bg-secondary text-foreground" }}
             >
-              Admin
+              {t("nav_admin")}
             </Link>
           ) : null}
         </nav>

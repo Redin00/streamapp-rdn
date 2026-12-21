@@ -98,7 +98,7 @@ function TitlePage() {
       });
       setBusy(false);
       if (!result.ok) {
-        setError("Could not clear playback progress");
+        setError(t("watch_removeProgressError"));
         return;
       }
       queryClient.setQueryData<typeof history>(
@@ -149,7 +149,13 @@ function TitlePage() {
               <span className="rounded border border-border px-2 py-0.5 text-xs">
                 {data.quality}
               </span>
-              <span>{data.status}</span>
+              <span>
+                {data.status === "Series"
+                  ? t("title_statusSeries")
+                  : data.status === "Released"
+                    ? t("title_statusReleased")
+                    : data.status}
+              </span>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <Link
@@ -195,7 +201,8 @@ function TitlePage() {
                   </p>
                   {entry.marker > 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      {formatWatchPosition(entry.marker)} watched — {t("watch_resumeSub")}
+                      {formatWatchPosition(entry.marker)} {t("watch_watched")} —{" "}
+                      {t("watch_resumeSub")}
                     </p>
                   ) : null}
                 </div>
@@ -232,14 +239,18 @@ function TitlePage() {
 
       <section className="grid gap-8 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
-          <h2 className="font-display text-lg font-semibold text-foreground">Synopsis</h2>
+          <h2 className="font-display text-lg font-semibold text-foreground">
+            {t("title_synopsis")}
+          </h2>
           <p className="text-sm leading-relaxed text-muted-foreground">{data.plot}</p>
         </div>
         <div className="space-y-4">
-          <h2 className="font-display text-lg font-semibold text-foreground">Details</h2>
+          <h2 className="font-display text-lg font-semibold text-foreground">
+            {t("title_details")}
+          </h2>
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">{t("titleCard_addedToLibrary")}</dt>
+              <dt className="text-muted-foreground">{t("title_type")}</dt>
               <dd>{data.type === "tv" ? t("dashboard_series") : t("dashboard_films")}</dd>
             </div>
             <div className="flex justify-between border-b border-border pb-2">

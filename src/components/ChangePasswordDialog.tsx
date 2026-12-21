@@ -55,7 +55,7 @@ export function ChangePasswordDialog({
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle>{t("changePassword_title")}</DialogTitle>
-          <DialogDescription>{t("changePassword_success")}</DialogDescription>
+          <DialogDescription>{t("changePassword_description")}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="space-y-4">
           <div className="space-y-2">

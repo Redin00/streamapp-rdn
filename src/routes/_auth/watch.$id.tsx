@@ -964,7 +964,7 @@ function WatchPage() {
       });
 
       if (!res.ok || !res.room) {
-        party.setError(res.message || "Impossibile creare la stanza");
+        party.setError(res.message || t("party_createError"));
         return;
       }
 
@@ -991,7 +991,7 @@ function WatchPage() {
       });
     } catch (err) {
       console.error("Failed to create watch party:", err);
-      party.setError(err instanceof Error ? err.message : "Errore durante la creazione della stanza");
+      party.setError(err instanceof Error ? err.message : t("party_createException"));
     } finally {
       setIsCreatingParty(false);
     }
@@ -1010,7 +1010,7 @@ function WatchPage() {
     try {
       const res = await getPartyRoom({ data: { code: cleanCode } });
       if (!res.ok || !res.room) {
-        party.setError(res.message || "Stanza non trovata o scaduta");
+        party.setError(res.message || t("party_notFound"));
         return;
       }
 
@@ -1062,7 +1062,7 @@ function WatchPage() {
         }
       }
     } catch (err) {
-      party.setError(err instanceof Error ? err.message : "Errore durante la connessione alla stanza");
+      party.setError(err instanceof Error ? err.message : t("party_joinException"));
       return;
     }
 
@@ -1868,10 +1868,17 @@ function WatchPage() {
                 variant="outline"
                 size="sm"
                 className="gap-1.5 text-xs font-medium"
-                title="Seleziona lingua audio"
+                title={t("watch_selectAudioLang")}
               >
                 <Languages className="size-3.5" />
-                <span>Audio: {selectedLang === "it" ? "Italiano" : selectedLang === "en" ? "English" : selectedLang.toUpperCase()}</span>
+                <span>
+                  {t("watch_audioLabel")}:{" "}
+                  {selectedLang === "it"
+                    ? "Italiano"
+                    : selectedLang === "en"
+                      ? "English"
+                      : selectedLang.toUpperCase()}
+                </span>
                 <ChevronDown className="size-3 opacity-60" />
               </Button>
             </DropdownMenuTrigger>
@@ -1916,10 +1923,12 @@ function WatchPage() {
             size="sm"
             onClick={toggleFullscreen}
             className="gap-1.5 text-xs font-medium"
-            title={isFullscreen ? "Esci dallo schermo intero (F)" : "Schermo intero (F)"}
+            title={isFullscreen ? t("watch_exitFullscreenTooltip") : t("watch_fullscreenTooltip")}
           >
             {isFullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
-            <span className="hidden sm:inline">{isFullscreen ? "Riduci" : "Schermo intero"}</span>
+            <span className="hidden sm:inline">
+              {isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
+            </span>
           </Button>
         </div>
       </div>
@@ -2039,7 +2048,7 @@ function WatchPage() {
                     : "opacity-0 pointer-events-none"
                   : "opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-events-auto"
               }`}
-              title={isFullscreen ? "Esci dallo schermo intero (F)" : "Schermo intero (F)"}
+              title={isFullscreen ? t("watch_exitFullscreenTooltip") : t("watch_fullscreenTooltip")}
             >
               {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
             </button>
@@ -2061,12 +2070,12 @@ function WatchPage() {
                       </div>
                       <div className="space-y-1">
                         <h3 className="text-base font-semibold text-foreground">
-                          {activeEpisode ? "Episodio terminato" : "Visione completata"}
+                          {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
                         </h3>
                         <p className="text-xs text-muted-foreground">
                           {nextEpisode
-                            ? `Passa al prossimo episodio (E${nextEpisode.episodeNumber}) per continuare a guardare insieme.`
-                            : "Visione completata. Puoi ricominciare dall'inizio o scegliere un altro episodio."}
+                            ? t("watch_nextEpisodePrompt", { episode: nextEpisode.episodeNumber })
+                            : t("watch_completedPrompt")}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
@@ -2091,7 +2100,7 @@ function WatchPage() {
                             }}
                           >
                             <Play className="size-4 fill-current" />
-                            Prossimo episodio (E{nextEpisode.episodeNumber})
+                            {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
                           </Button>
                         )}
                         <Button
@@ -2114,7 +2123,7 @@ function WatchPage() {
                           }}
                         >
                           <RotateCcw className="size-3.5" />
-                          Ricomincia dall'inizio
+                          {t("watch_restartBtn")}
                         </Button>
                       </div>
                     </>
@@ -2124,9 +2133,11 @@ function WatchPage() {
                         <Pause className="size-6 animate-pulse" />
                       </div>
                       <div className="space-y-1">
-                        <h3 className="text-base font-semibold text-foreground">Riproduzione in pausa</h3>
+                        <h3 className="text-base font-semibold text-foreground">
+                          {t("watch_pausedTitle")}
+                        </h3>
                         <p className="text-xs text-muted-foreground">
-                          La stanza è in pausa. Clicca play per riprendere la visione insieme.
+                          {t("watch_pausedDesc")}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 mt-1">
@@ -2149,14 +2160,14 @@ function WatchPage() {
                           }}
                         >
                           <Play className="size-4 fill-current" />
-                          Riprendi insieme
+                          {t("watch_resumeTogether")}
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
                           className="gap-1.5"
                           onClick={toggleFullscreen}
-                          title={isFullscreen ? "Esci dallo schermo intero" : "Schermo intero"}
+                          title={isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
                         >
                           {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
                         </Button>

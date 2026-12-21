@@ -418,7 +418,7 @@ function AdminPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[160px]">{t("admin_email")}</TableHead>
+              <TableHead className="w-[160px]">{t("admin_user")}</TableHead>
               <TableHead>{t("admin_role")}</TableHead>
               <TableHead>{t("admin_actions")}</TableHead>
             </TableRow>
@@ -512,7 +512,7 @@ function AdminPage() {
             </DialogHeader>
             <form onSubmit={handleCreate} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="create-name">{t("admin_email")}</Label>
+                <Label htmlFor="create-name">{t("auth_name")}</Label>
                 <Input
                   id="create-name"
                   name="name"
@@ -554,7 +554,7 @@ function AdminPage() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="create-profilePicture">Profile picture URL</Label>
+                <Label htmlFor="create-profilePicture">{t("uploadProfilePicture_url")}</Label>
                 <Input
                   id="create-profilePicture"
                   name="profilePicture"
@@ -582,7 +582,7 @@ function AdminPage() {
             </DialogHeader>
             <form onSubmit={handleUpdate} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="edit-name">{t("admin_email")}</Label>
+                <Label htmlFor="edit-name">{t("auth_name")}</Label>
                 <Input
                   id="edit-name"
                   name="name"
@@ -612,7 +612,7 @@ function AdminPage() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="edit-profilePicture">Profile picture URL</Label>
+                <Label htmlFor="edit-profilePicture">{t("uploadProfilePicture_url")}</Label>
                 <Input
                   id="edit-profilePicture"
                   name="profilePicture"
@@ -718,10 +718,7 @@ function AdminPage() {
 
       {accounts ? (
         <p className="text-xs text-muted-foreground">
-          {t("admin_showing")}
-          {accounts.length}
-          {t("admin_of")}
-          {accounts.length}
+          {t("admin_showing")} {accounts.length} {t("admin_of")} {accounts.length}{" "}
           {t("admin_usersShown")}
         </p>
       ) : null}
