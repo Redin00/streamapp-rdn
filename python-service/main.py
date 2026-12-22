@@ -43,6 +43,7 @@ Run:
 import asyncio
 import concurrent.futures
 from contextlib import asynccontextmanager
+from datetime import date
 import json
 import logging
 import os
@@ -241,6 +242,65 @@ TMDB_GENRES: Dict[int, str] = {
     10767: "Talk",
     10768: "War & Politics",
 }
+
+MOVIE_GENRE_IDS: Dict[str, int] = {
+    "Azione": 28,
+    "Avventura": 12,
+    "Animazione": 16,
+    "Commedia": 35,
+    "Crime": 80,
+    "Documentario": 99,
+    "Dramma": 18,
+    "Famiglia": 10751,
+    "Fantasy": 14,
+    "Storia": 36,
+    "Horror": 27,
+    "Musica": 10402,
+    "Mistero": 9648,
+    "Romance": 10749,
+    "Fantascienza": 878,
+    "Televisione Film": 10770,
+    "Thriller": 53,
+    "Guerra": 10752,
+    "Western": 37,
+}
+
+TV_GENRE_IDS: Dict[str, int] = {
+    "Action & Adventure": 10759,
+    "Animazione": 16,
+    "Commedia": 35,
+    "Crime": 80,
+    "Documentario": 99,
+    "Dramma": 18,
+    "Famiglia": 10751,
+    "Kids": 10762,
+    "Mistero": 9648,
+    "News": 10763,
+    "Reality": 10764,
+    "Sci-Fi & Fantasy": 10765,
+    "Soap": 10766,
+    "Talk": 10767,
+    "War & Politics": 10768,
+    "Western": 37,
+}
+
+# Cross-mapping so shared Italian genre names work smoothly when browsing type="all"
+ALL_GENRE_MOVIE_MAP: Dict[str, int] = {**MOVIE_GENRE_IDS}
+ALL_GENRE_TV_MAP: Dict[str, int] = {
+    **TV_GENRE_IDS,
+    "Azione": 10759,
+    "Avventura": 10759,
+    "Fantasy": 10765,
+    "Fantascienza": 10765,
+    "Guerra": 10768,
+}
+
+ALL_GENRE_NAMES: List[str] = list(
+    dict.fromkeys([*MOVIE_GENRE_IDS.keys(), *TV_GENRE_IDS.keys()])
+)
+MOVIE_GENRE_NAMES: List[str] = list(MOVIE_GENRE_IDS.keys())
+TV_GENRE_NAMES: List[str] = list(TV_GENRE_IDS.keys())
+MAX_CATALOGUE_PAGES = 500
 
 
 # --------------------------------------------------------------------------- #
@@ -1043,6 +1103,162 @@ def latest():
     except Exception:
         log.exception("latest failed")
         raise HTTPException(status_code=502, detail="TMDB latest failed")
+
+
+@app.get("/catalogue", dependencies=[Depends(limit_requests("catalogue", 60, 60.0))])
+def catalogue(
+    page: int = Query(1, ge=1, le=MAX_CATALOGUE_PAGES),
+    type: str = Query("all", pattern="^(all|movie|tv)$"),
+    genre: Optional[str] = Query(None, max_length=60),
+    sort: str = Query("popularity", pattern="^(popularity|rating|newest)$"),
+):
+    """Paginated catalogue backed by TMDB Discover with type, genre, and sort filters."""
+    raw_genre = (genre or "").strip()
+    genre_key = "" if raw_genre.lower() in ("", "all") else raw_genre
+
+    genres_for_type = (
+        MOVIE_GENRE_NAMES
+        if type == "movie"
+        else TV_GENRE_NAMES
+        if type == "tv"
+        else ALL_GENRE_NAMES
+    )
+
+    # Resolve genre case-insensitively against the fixed whitelist to keep cache keys bounded
+    matched_genre: Optional[str] = None
+    if genre_key:
+        lower_lookup = {name.lower(): name for name in ALL_GENRE_NAMES}
+        matched_genre = lower_lookup.get(genre_key.lower())
+        if matched_genre is None:
+            return {
+                "items": [],
+                "page": page,
+                "totalPages": 0,
+                "totalResults": 0,
+                "genres": genres_for_type,
+            }
+
+    cache_key = f"catalogue:{type}:{sort}:{matched_genre or 'all'}:{page}"
+
+    def build_params(media_kind: str) -> Optional[Dict[str, Any]]:
+        today_iso = date.today().isoformat()
+        params: Dict[str, Any] = {
+            "language": "it-IT",
+            "page": page,
+            "include_adult": "false",
+        }
+        if sort == "rating":
+            params["sort_by"] = "vote_average.desc"
+            params["vote_count.gte"] = 150 if media_kind == "movie" else 80
+        elif sort == "newest":
+            if media_kind == "movie":
+                params["sort_by"] = "primary_release_date.desc"
+                params["primary_release_date.lte"] = today_iso
+            else:
+                params["sort_by"] = "first_air_date.desc"
+                params["first_air_date.lte"] = today_iso
+            params["vote_count.gte"] = 5
+        else:
+            params["sort_by"] = "popularity.desc"
+
+        if matched_genre:
+            if type == "movie":
+                gid = MOVIE_GENRE_IDS.get(matched_genre)
+            elif type == "tv":
+                gid = TV_GENRE_IDS.get(matched_genre)
+            else:
+                gid = (
+                    ALL_GENRE_MOVIE_MAP.get(matched_genre)
+                    if media_kind == "movie"
+                    else ALL_GENRE_TV_MAP.get(matched_genre)
+                )
+            if gid is None:
+                return None
+            params["with_genres"] = str(gid)
+        return params
+
+    def fetch_discover(media_kind: str) -> Tuple[List[Dict[str, Any]], int, int]:
+        params = build_params(media_kind)
+        if params is None:
+            return ([], 0, 0)
+        payload = tmdb_get(f"/discover/{media_kind}", params)
+        items = [
+            summary_from_tmdb(r, default_type=media_kind)
+            for r in (payload.get("results") or [])
+        ]
+        total_pages = min(MAX_CATALOGUE_PAGES, max(0, int(payload.get("total_pages") or 0)))
+        total_results = max(0, int(payload.get("total_results") or 0))
+        return (items, total_pages, total_results)
+
+    def load_page() -> Dict[str, Any]:
+        if type == "movie":
+            items, total_pages, total_results = fetch_discover("movie")
+        elif type == "tv":
+            items, total_pages, total_results = fetch_discover("tv")
+        else:
+            m_items, m_pages, m_results = [], 0, 0
+            t_items, t_pages, t_results = [], 0, 0
+            m_err: Optional[Exception] = None
+            t_err: Optional[Exception] = None
+            try:
+                m_items, m_pages, m_results = fetch_discover("movie")
+            except HTTPException as exc:
+                if exc.status_code not in (400, 404):
+                    m_err = exc
+            try:
+                t_items, t_pages, t_results = fetch_discover("tv")
+            except HTTPException as exc:
+                if exc.status_code not in (400, 404):
+                    t_err = exc
+
+            if m_err and t_err:
+                raise m_err
+
+            items = []
+            seen: Set[Tuple[str, int]] = set()
+            if sort == "popularity":
+                for idx in range(max(len(m_items), len(t_items))):
+                    if idx < len(m_items):
+                        it = m_items[idx]
+                        key = (it["type"], it["id"])
+                        if key not in seen:
+                            seen.add(key)
+                            items.append(it)
+                    if idx < len(t_items):
+                        it = t_items[idx]
+                        key = (it["type"], it["id"])
+                        if key not in seen:
+                            seen.add(key)
+                            items.append(it)
+            else:
+                for it in [*m_items, *t_items]:
+                    key = (it["type"], it["id"])
+                    if key not in seen:
+                        seen.add(key)
+                        items.append(it)
+                if sort == "rating":
+                    items.sort(key=lambda x: (x["score"], x["year"]), reverse=True)
+                else:
+                    items.sort(key=lambda x: (x["year"], x["score"]), reverse=True)
+
+            total_pages = min(MAX_CATALOGUE_PAGES, max(m_pages, t_pages))
+            total_results = m_results + t_results
+
+        return {
+            "items": items,
+            "page": page,
+            "totalPages": total_pages,
+            "totalResults": total_results,
+            "genres": genres_for_type,
+        }
+
+    try:
+        return cached(cache_key, load_page, ttl=1800)
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("catalogue failed key=%r", cache_key)
+        raise HTTPException(status_code=502, detail="TMDB catalogue failed")
 
 
 @app.get("/title/{content_id}", dependencies=[Depends(limit_requests("title_detail", 90, 60.0))])

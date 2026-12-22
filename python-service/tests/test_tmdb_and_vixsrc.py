@@ -179,6 +179,68 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         self.assertIn("genreBreakdown", res)
         self.assertIn("weeklyViews", res)
 
+    @patch("main.tmdb_get")
+    def test_catalogue_movie_pagination_and_genre(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = {
+            "page": 2,
+            "total_pages": 600,
+            "total_results": 12000,
+            "results": [
+                {
+                    "id": 550,
+                    "title": "Fight Club",
+                    "release_date": "1999-10-15",
+                    "vote_average": 8.4,
+                    "genre_ids": [18],
+                }
+            ],
+        }
+        res = main.catalogue(page=2, type="movie", genre="Azione", sort="rating")
+        self.assertEqual(res["page"], 2)
+        self.assertEqual(res["totalPages"], 500)
+        self.assertEqual(res["totalResults"], 12000)
+        self.assertEqual(len(res["items"]), 1)
+        self.assertEqual(res["items"][0]["id"], 550)
+        mock_tmdb_get.assert_called_once()
+        path, params = mock_tmdb_get.call_args[0]
+        self.assertEqual(path, "/discover/movie")
+        self.assertEqual(params["page"], 2)
+        self.assertEqual(params["sort_by"], "vote_average.desc")
+        self.assertEqual(params["with_genres"], "28")
+
+    @patch("main.tmdb_get")
+    def test_catalogue_all_interleaves_movie_and_tv(self, mock_tmdb_get):
+        def fake_tmdb(path, params):
+            if path == "/discover/movie":
+                return {
+                    "total_pages": 10,
+                    "total_results": 200,
+                    "results": [
+                        {"id": 1, "title": "Film A", "release_date": "2024-01-01", "vote_average": 7.5, "genre_ids": [28]},
+                        {"id": 2, "title": "Film B", "release_date": "2023-01-01", "vote_average": 7.0, "genre_ids": [28]},
+                    ],
+                }
+            return {
+                "total_pages": 8,
+                "total_results": 160,
+                "results": [
+                    {"id": 10, "name": "Serie A", "first_air_date": "2024-05-01", "vote_average": 8.2, "genre_ids": [10759]},
+                ],
+            }
+
+        mock_tmdb_get.side_effect = fake_tmdb
+        res = main.catalogue(page=1, type="all", genre="Azione", sort="popularity")
+        self.assertEqual(res["totalPages"], 10)
+        self.assertEqual(res["totalResults"], 360)
+        self.assertEqual([i["id"] for i in res["items"]], [1, 10, 2])
+        self.assertIn("Azione", res["genres"])
+
+    def test_catalogue_unknown_genre_returns_empty(self):
+        res = main.catalogue(page=1, type="movie", genre="NotARealGenre", sort="popularity")
+        self.assertEqual(res["items"], [])
+        self.assertEqual(res["totalPages"], 0)
+        self.assertEqual(res["totalResults"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

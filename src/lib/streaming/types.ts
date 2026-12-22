@@ -66,3 +66,14 @@ export interface LibraryStats {
   genreBreakdown: { genre: string; count: number }[];
   weeklyViews: { day: string; views: number }[];
 }
+
+export type CatalogueType = "all" | "movie" | "tv";
+export type CatalogueSort = "popularity" | "rating" | "newest";
+
+export interface CataloguePage {
+  items: TitleSummary[];
+  page: number;
+  totalPages: number;
+  totalResults: number;
+  genres: string[];
+}

@@ -1,18 +1,51 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { z } from "zod";
 
 import { TitleCard } from "@/components/TitleCard";
 import { ScrollableRow } from "@/components/ScrollableRow";
-import { getLatest } from "@/lib/streaming.functions";
+import { Button } from "@/components/ui/button";
+import { getCatalogue } from "@/lib/streaming.functions";
+import type { CatalogueSort, CatalogueType } from "@/lib/streaming/types";
 import { useTranslation } from "@/lib/i18n-hook";
 
-const catalogueQuery = queryOptions({
-  queryKey: ["catalogue"],
-  queryFn: () => getLatest(),
+const browseSearchSchema = z.object({
+  page: z.coerce.number().int().min(1).max(500).optional().catch(1),
+  type: z.enum(["all", "movie", "tv"]).optional().catch("all"),
+  genre: z.string().max(60).optional().catch("all"),
+  sort: z.enum(["popularity", "rating", "newest"]).optional().catch("popularity"),
 });
 
+interface BrowseParams {
+  page: number;
+  type: CatalogueType;
+  genre: string;
+  sort: CatalogueSort;
+}
+
+const catalogueQuery = (params: BrowseParams) =>
+  queryOptions({
+    queryKey: ["catalogue", params.type, params.sort, params.genre, params.page],
+    queryFn: () =>
+      getCatalogue({
+        data: {
+          page: params.page,
+          type: params.type,
+          sort: params.sort,
+          ...(params.genre !== "all" ? { genre: params.genre } : {}),
+        },
+      }),
+  });
+
 export const Route = createFileRoute("/_auth/browse")({
+  validateSearch: (search: Record<string, unknown>) => browseSearchSchema.parse(search),
+  loaderDeps: ({ search }): BrowseParams => ({
+    page: search.page ?? 1,
+    type: search.type ?? "all",
+    genre: search.genre?.trim() || "all",
+    sort: search.sort ?? "popularity",
+  }),
   head: () => ({
     meta: [
       { title: "Browse Catalogue — StreamApp - Rdn" },
@@ -28,42 +61,151 @@ export const Route = createFileRoute("/_auth/browse")({
       },
     ],
   }),
-  loader: ({ context }) => context.queryClient.ensureQueryData(catalogueQuery),
+  loader: ({ context, deps }) => context.queryClient.ensureQueryData(catalogueQuery(deps)),
   component: Browse,
 });
 
-type Filter = "all" | "movie" | "tv";
+function buildSearch(next: Partial<BrowseParams>, current: BrowseParams) {
+  const merged: BrowseParams = {
+    page: next.page ?? current.page,
+    type: next.type ?? current.type,
+    genre: next.genre ?? current.genre,
+    sort: next.sort ?? current.sort,
+  };
+  return {
+    ...(merged.page > 1 ? { page: merged.page } : {}),
+    ...(merged.type !== "all" ? { type: merged.type } : {}),
+    ...(merged.genre !== "all" ? { genre: merged.genre } : {}),
+    ...(merged.sort !== "popularity" ? { sort: merged.sort } : {}),
+  };
+}
+
+type PaginationToken = number | "ellipsis-left" | "ellipsis-right";
+
+function getPaginationTokens(current: number, total: number): PaginationToken[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const tokens: PaginationToken[] = [1];
+  const windowStart = Math.max(2, current - 1);
+  const windowEnd = Math.min(total - 1, current + 1);
+
+  if (windowStart > 2) {
+    tokens.push("ellipsis-left");
+  }
+  for (let p = windowStart; p <= windowEnd; p += 1) {
+    tokens.push(p);
+  }
+  if (windowEnd < total - 1) {
+    tokens.push("ellipsis-right");
+  }
+  tokens.push(total);
+  return tokens;
+}
 
 function Browse() {
-  const { t } = useTranslation();
-  const { data: titles } = useSuspenseQuery(catalogueQuery);
-  const [filter, setFilter] = useState<Filter>("all");
-  const [genre, setGenre] = useState<string>("all");
+  const { t, locale } = useTranslation();
+  const navigate = Route.useNavigate();
+  const search = Route.useSearch();
+  const isTransitioning = useRouterState({ select: (s) => s.status === "pending" });
 
-  const genres = ["all", ...new Set(titles.flatMap((t) => t.genres))];
+  const params: BrowseParams = {
+    page: search.page ?? 1,
+    type: search.type ?? "all",
+    genre: search.genre?.trim() || "all",
+    sort: search.sort ?? "popularity",
+  };
+
+  const { data } = useSuspenseQuery(catalogueQuery(params));
+  const genres = ["all", ...data.genres];
   const hasGenres = genres.length > 1;
-  const visible = titles.filter(
-    (t) => (filter === "all" || t.type === filter) && (genre === "all" || t.genres.includes(genre)),
-  );
+  const totalPages = data.totalPages;
+  const numberFmt = locale === "it" ? "it-IT" : "en-US";
+  const totalCount = data.totalResults > 0 ? data.totalResults : data.items.length;
+  const countLabel = totalCount.toLocaleString(numberFmt);
+
+  function goTo(next: Partial<BrowseParams>, scrollTop = false) {
+    void navigate({
+      search: buildSearch(next, params),
+    });
+    if (scrollTop && typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  function handleTypeChange(nextType: CatalogueType) {
+    if (nextType === params.type) return;
+    const keepGenre = nextType === "all" ? params.genre : "all";
+    goTo({ type: nextType, genre: keepGenre, page: 1 });
+  }
+
+  function handleGenreChange(nextGenre: string) {
+    if (nextGenre === params.genre) return;
+    goTo({ genre: nextGenre, page: 1 });
+  }
+
+  function handleSortChange(nextSort: CatalogueSort) {
+    if (nextSort === params.sort) return;
+    goTo({ sort: nextSort, page: 1 });
+  }
+
+  function handleReset() {
+    void navigate({ search: {} });
+  }
+
+  const paginationTokens = totalPages > 1 ? getPaginationTokens(params.page, totalPages) : [];
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="font-display text-3xl font-semibold text-foreground">{t("browse_title")}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t(visible.length === 1 ? "browse_titleCount" : "browse_titlesCount", {
-            count: visible.length,
-          })}
-        </p>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-3xl font-semibold text-foreground">
+            {t("browse_title")}
+          </h1>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+            <span>
+              {t(totalCount === 1 ? "browse_titleCount" : "browse_titlesCount", {
+                count: countLabel,
+              })}
+            </span>
+            {totalPages > 1 ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {t("browse_pageOf", {
+                    page: params.page.toLocaleString(numberFmt),
+                    total: totalPages.toLocaleString(numberFmt),
+                  })}
+                </span>
+              </>
+            ) : null}
+            {isTransitioning ? <Loader2 className="ml-1 size-3.5 animate-spin" /> : null}
+          </p>
+        </div>
+
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>{t("browse_orderBy")}</span>
+          <select
+            value={params.sort}
+            onChange={(e) => handleSortChange(e.target.value as CatalogueSort)}
+            aria-label={t("browse_orderBy")}
+            className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium text-foreground outline-none transition-colors focus:border-primary"
+          >
+            <option value="popularity">{t("browse_sortPopularity")}</option>
+            <option value="rating">{t("browse_sortRating")}</option>
+            <option value="newest">{t("browse_sortNewest")}</option>
+          </select>
+        </label>
       </div>
 
       <ScrollableRow>
-        {(["all", "movie", "tv"] as Filter[]).map((f) => (
+        {(["all", "movie", "tv"] as CatalogueType[]).map((f) => (
           <button
             key={f}
-            onClick={() => setFilter(f)}
+            type="button"
+            onClick={() => handleTypeChange(f)}
             className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
-              filter === f
+              params.type === f
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border text-muted-foreground hover:border-primary/50"
             }`}
@@ -81,10 +223,11 @@ function Browse() {
             {genres.map((g) => (
               <button
                 key={g}
-                onClick={() => setGenre(g)}
+                type="button"
+                onClick={() => handleGenreChange(g)}
                 className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
-                  genre === g
-                    ? "border-primary bg-primary/10 text-primary font-semibold"
+                  params.genre === g
+                    ? "border-primary bg-primary/10 font-semibold text-primary"
                     : "border-border text-muted-foreground hover:border-primary/50"
                 }`}
               >
@@ -95,11 +238,81 @@ function Browse() {
         ) : null}
       </ScrollableRow>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-        {visible.map((t) => (
-          <TitleCard key={t.id} title={t} />
-        ))}
-      </div>
+      {data.items.length > 0 ? (
+        <div
+          className={`grid grid-cols-2 gap-4 transition-opacity sm:grid-cols-3 lg:grid-cols-5 ${
+            isTransitioning ? "opacity-60" : "opacity-100"
+          }`}
+        >
+          {data.items.map((item) => (
+            <TitleCard key={`${item.type}-${item.id}`} title={item} />
+          ))}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed border-border bg-card/50 p-10 text-center">
+          <p className="text-sm font-medium text-foreground">{t("search_noResults")}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t("search_tryDifferent")}</p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={handleReset}>
+            {t("browse_resetFilters")}
+          </Button>
+        </div>
+      )}
+
+      {totalPages > 1 ? (
+        <nav
+          aria-label={t("browse_paginationLabel")}
+          className="flex flex-wrap items-center justify-center gap-1.5 pt-2"
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={params.page <= 1 || isTransitioning}
+            onClick={() => goTo({ page: params.page - 1 }, true)}
+            className="gap-1"
+          >
+            <ChevronLeft className="size-4" />
+            <span className="hidden sm:inline">{t("browse_previousPage")}</span>
+          </Button>
+
+          {paginationTokens.map((token) =>
+            typeof token === "number" ? (
+              <Button
+                key={token}
+                variant={token === params.page ? "default" : "outline"}
+                size="sm"
+                disabled={isTransitioning}
+                aria-current={token === params.page ? "page" : undefined}
+                aria-label={t("browse_goToPage", { page: token })}
+                onClick={() => {
+                  if (token !== params.page) goTo({ page: token }, true);
+                }}
+                className="min-w-9 px-2.5 tabular-nums"
+              >
+                {token}
+              </Button>
+            ) : (
+              <span
+                key={token}
+                aria-hidden="true"
+                className="px-1.5 text-sm text-muted-foreground select-none"
+              >
+                …
+              </span>
+            ),
+          )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={params.page >= totalPages || isTransitioning}
+            onClick={() => goTo({ page: params.page + 1 }, true)}
+            className="gap-1"
+          >
+            <span className="hidden sm:inline">{t("browse_nextPage")}</span>
+            <ChevronRight className="size-4" />
+          </Button>
+        </nav>
+      ) : null}
     </div>
   );
 }

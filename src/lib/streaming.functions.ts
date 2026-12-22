@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { forwardClientIp } from "./service";
 import type {
+  CataloguePage,
   LibraryStats,
   PlayerConfig,
   StreamSource,
@@ -25,6 +26,7 @@ const EMPTY_STATS: LibraryStats = {
  *   GET /search?q=...        -> TitleSummary[]
  *   GET /trending            -> TitleSummary[]
  *   GET /latest              -> TitleSummary[]
+ *   GET /catalogue           -> CataloguePage
  *   GET /title/{id}          -> TitleDetail
  *   GET /stats               -> LibraryStats
  *   GET /player              -> PlayerConfig
@@ -58,6 +60,38 @@ export const getTrending = createServerFn({ method: "GET" }).handler(
 export const getLatest = createServerFn({ method: "GET" }).handler(
   async (): Promise<TitleSummary[]> => (await upstream<TitleSummary[]>("/latest")) ?? [],
 );
+
+export const getCatalogue = createServerFn({ method: "GET" })
+  .validator((data) =>
+    z
+      .object({
+        page: z.number().int().min(1).max(500).default(1),
+        type: z.enum(["all", "movie", "tv"]).default("all"),
+        genre: z.string().max(60).optional(),
+        sort: z.enum(["popularity", "rating", "newest"]).default("popularity"),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<CataloguePage> => {
+    const query = new URLSearchParams({
+      page: String(data.page),
+      type: data.type,
+      sort: data.sort,
+    });
+    if (data.genre && data.genre !== "all") {
+      query.set("genre", data.genre);
+    }
+    const live = await upstream<CataloguePage>(`/catalogue?${query}`);
+    return (
+      live ?? {
+        items: [],
+        page: data.page,
+        totalPages: 0,
+        totalResults: 0,
+        genres: [],
+      }
+    );
+  });
 
 export const getStats = createServerFn({ method: "GET" }).handler(
   async (): Promise<LibraryStats> => (await upstream<LibraryStats>("/stats")) ?? EMPTY_STATS,
