@@ -1,15 +1,19 @@
 import { useTranslation } from "@/lib/i18n-hook";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { Star } from "lucide-react";
 
+import { getBackTargetFromLocation } from "@/lib/navigation";
 import type { TitleSummary } from "@/lib/streaming/types";
 
 export function TitleCard({ title, badge }: { title: TitleSummary; badge?: string | undefined }) {
   const { t } = useTranslation();
+  const location = useLocation();
+  const from = getBackTargetFromLocation(location);
   return (
     <Link
       to="/title/$id"
       params={{ id: title.slug }}
+      search={from ? { from } : {}}
       className="group block overflow-hidden rounded-xl border border-border bg-card transition-transform duration-300 hover:-translate-y-1 hover:border-primary/60"
     >
       <div className="relative aspect-[2/3] overflow-hidden">

@@ -89,12 +89,7 @@ export function useWatchParty({
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(startingRoom?.chatHistory ?? []);
 
   const setRoom = useCallback(
-    (
-      action:
-        | WatchPartyRoom
-        | null
-        | ((prev: WatchPartyRoom | null) => WatchPartyRoom | null),
-    ) => {
+    (action: WatchPartyRoom | null | ((prev: WatchPartyRoom | null) => WatchPartyRoom | null)) => {
       setRoomState((prev) => {
         const next = typeof action === "function" ? action(prev) : action;
         if (next && next.code) {
@@ -121,7 +116,9 @@ export function useWatchParty({
   const roomRef = useRef<WatchPartyRoom | null>(startingRoom);
   roomRef.current = room;
 
-  const lastSentRef = useRef<{ type: "PLAY" | "PAUSE" | "SEEK"; time: number; ts: number } | null>(null);
+  const lastSentRef = useRef<{ type: "PLAY" | "PAUSE" | "SEEK"; time: number; ts: number } | null>(
+    null,
+  );
   const lastInitialSyncTsRef = useRef<number>(0);
   const handledEventKeysRef = useRef<Set<string>>(new Set());
 
@@ -172,9 +169,7 @@ export function useWatchParty({
     }
   }, []);
 
-  const isHost = Boolean(
-    room && currentAccountId !== null && room.hostId === currentAccountId,
-  );
+  const isHost = Boolean(room && currentAccountId !== null && room.hostId === currentAccountId);
 
   // Dual-mode send: uses WebSocket if open, falls back to HTTP POST
   const sendEvent = useCallback(
@@ -335,6 +330,9 @@ export function useWatchParty({
 
     let active = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let wsReconnectAttempts = 0;
+    let wsConnecting = false;
+    const MAX_WS_RECONNECT_ATTEMPTS = 8;
     isDeadRoomRef.current = false;
     hasReceivedInitialRoomRef.current = false;
     lastInitialSyncTsRef.current = 0;
@@ -414,7 +412,8 @@ export function useWatchParty({
                   lastInitialSyncTsRef.current = now;
                   withRemoteSync(() => {
                     if (data.room.state.isPlaying) {
-                      if (onRemotePlayRef.current) onRemotePlayRef.current(data.room.state.time, false);
+                      if (onRemotePlayRef.current)
+                        onRemotePlayRef.current(data.room.state.time, false);
                     } else {
                       if (onRemotePauseRef.current) onRemotePauseRef.current(data.room.state.time);
                     }
@@ -423,14 +422,19 @@ export function useWatchParty({
               }
 
               if (Array.isArray(data.room.chatHistory) && data.room.chatHistory.length > 0) {
-                setChatMessages((prev) => mergeChatMessages(prev, data.room.chatHistory as ChatMessage[]));
+                setChatMessages((prev) =>
+                  mergeChatMessages(prev, data.room.chatHistory as ChatMessage[]),
+                );
               }
             }
 
             if (Array.isArray(data.events) && data.events.length > 0) {
               for (const ev of data.events) {
                 const evTs =
-                  ev && typeof ev === "object" && "timestamp" in ev && typeof ev.timestamp === "number"
+                  ev &&
+                  typeof ev === "object" &&
+                  "timestamp" in ev &&
+                  typeof ev.timestamp === "number"
                     ? ev.timestamp
                     : 0;
                 if (evTs > 0) {
@@ -442,7 +446,10 @@ export function useWatchParty({
                   ev &&
                   typeof ev === "object" &&
                   "type" in ev &&
-                  (ev.type === "PLAY" || ev.type === "PAUSE" || ev.type === "SEEK" || ev.type === "CHANGE_MEDIA") &&
+                  (ev.type === "PLAY" ||
+                    ev.type === "PAUSE" ||
+                    ev.type === "SEEK" ||
+                    ev.type === "CHANGE_MEDIA") &&
                   evTs > 0 &&
                   evTs <= roomLastUpdated
                 ) {
@@ -457,7 +464,11 @@ export function useWatchParty({
           } else if (res.message) {
             pollErrorCount++;
             const lower = res.message.toLowerCase();
-            if (lower.includes("not found") || lower.includes("non trovat") || lower.includes("scadut")) {
+            if (
+              lower.includes("not found") ||
+              lower.includes("non trovat") ||
+              lower.includes("scadut")
+            ) {
               isDeadRoomRef.current = true;
               isPollingRef.current = false;
               setIsConnected(false);
@@ -493,7 +504,25 @@ export function useWatchParty({
       void doPoll();
     }
 
+    function scheduleWsReconnect() {
+      if (!active || isDeadRoomRef.current || wsConnectedRef.current) return;
+      if (wsReconnectAttempts >= MAX_WS_RECONNECT_ATTEMPTS) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+      }
+      const delayMs = Math.min(30000, 3000 * 2 ** wsReconnectAttempts);
+      wsReconnectAttempts += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (active && !isDeadRoomRef.current && !wsConnectedRef.current) {
+          void initWs();
+        }
+      }, delayMs);
+    }
+
     async function initWs() {
+      if (!active || isDeadRoomRef.current || wsConnectedRef.current || wsConnecting) return;
+      wsConnecting = true;
       try {
         let token: string | null = null;
         let scBaseUrl: string | null = null;
@@ -507,7 +536,10 @@ export function useWatchParty({
         } catch {
           // Ignore, fallback to cookie authentication
         }
-        if (!active || isDeadRoomRef.current) return;
+        if (!active || isDeadRoomRef.current) {
+          wsConnecting = false;
+          return;
+        }
 
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
         const wsParams = new URLSearchParams();
@@ -532,14 +564,27 @@ export function useWatchParty({
         let attemptedDirectFallback = false;
 
         function tryConnect(url: string) {
-          if (!active || isDeadRoomRef.current) return;
+          if (!active || isDeadRoomRef.current) {
+            wsConnecting = false;
+            return;
+          }
           const ws = new WebSocket(url);
           wsRef.current = ws;
 
           ws.onopen = () => {
+            if (wsRef.current !== ws) {
+              ws.close(1000);
+              return;
+            }
             if (!active || isDeadRoomRef.current) {
               ws.close(1000);
               return;
+            }
+            wsConnecting = false;
+            wsReconnectAttempts = 0;
+            if (reconnectTimer) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
             }
             wsConnectedRef.current = true;
             setIsConnected(true);
@@ -547,20 +592,22 @@ export function useWatchParty({
             setError(null);
             if (!token) {
               try {
-                ws.send(JSON.stringify({
-                  type: "AUTH",
-                  token: token || undefined,
-                  guestId,
-                  guestName: viewer?.name,
-                  guestColor: viewer?.color,
-                  guestAvatar: viewer?.profilePicture,
-                }));
+                ws.send(
+                  JSON.stringify({
+                    type: "AUTH",
+                    token: token || undefined,
+                    guestId,
+                    guestName: viewer?.name,
+                    guestColor: viewer?.color,
+                    guestAvatar: viewer?.profilePicture,
+                  }),
+                );
               } catch {}
             }
           };
 
           ws.onmessage = (event) => {
-            if (!active || isDeadRoomRef.current) return;
+            if (!active || isDeadRoomRef.current || wsRef.current !== ws) return;
             try {
               const data: PartyEvent = JSON.parse(event.data);
               if ("timestamp" in data && typeof data.timestamp === "number") {
@@ -573,6 +620,7 @@ export function useWatchParty({
           };
 
           ws.onerror = (err) => {
+            if (wsRef.current !== ws) return;
             console.error("Watch party WebSocket error connecting to", url, err);
             // If primary host failed on non-standard port, try direct port fallback
             if (
@@ -594,6 +642,9 @@ export function useWatchParty({
           };
 
           ws.onclose = (event) => {
+            // Ignore close events from a superseded socket (e.g. primary replaced by directPortUrl)
+            if (wsRef.current !== ws) return;
+            wsConnecting = false;
             wsConnectedRef.current = false;
             if (!active) return;
             if (isDeadRoomRef.current) {
@@ -612,12 +663,7 @@ export function useWatchParty({
             startHttpPolling();
 
             if (event.code !== 1000) {
-              // Background reconnect attempt for WebSocket
-              reconnectTimer = setTimeout(() => {
-                if (active && !isDeadRoomRef.current && !wsConnectedRef.current) {
-                  initWs();
-                }
-              }, 5000);
+              scheduleWsReconnect();
             }
           };
         }
@@ -631,8 +677,10 @@ export function useWatchParty({
           }
         }, 1500);
       } catch (err) {
+        wsConnecting = false;
         if (active && !isDeadRoomRef.current) {
           startHttpPolling();
+          scheduleWsReconnect();
         }
       }
     }
@@ -676,7 +724,9 @@ export function useWatchParty({
             lastEventTsRef.current = Math.max(lastEventTsRef.current, msg.data.state.lastUpdated);
           }
           if (Array.isArray(msg.data.chatHistory)) {
-            setChatMessages((prev) => mergeChatMessages(prev, msg.data.chatHistory as ChatMessage[]));
+            setChatMessages((prev) =>
+              mergeChatMessages(prev, msg.data.chatHistory as ChatMessage[]),
+            );
           }
 
           // If member is not host, synchronize media and initial playback state ONLY ONCE on initial load
@@ -735,7 +785,17 @@ export function useWatchParty({
             if (onRemotePlayRef.current) onRemotePlayRef.current(targetTime, false);
           }, 400);
           setRoom((prev) =>
-            prev ? { ...prev, state: { ...prev.state, isPlaying: true, time: targetTime, lastUpdated: Date.now() } } : null,
+            prev
+              ? {
+                  ...prev,
+                  state: {
+                    ...prev.state,
+                    isPlaying: true,
+                    time: targetTime,
+                    lastUpdated: Date.now(),
+                  },
+                }
+              : null,
           );
           break;
         }
@@ -755,7 +815,17 @@ export function useWatchParty({
             if (onRemotePauseRef.current) onRemotePauseRef.current(msg.time);
           }, 400);
           setRoom((prev) =>
-            prev ? { ...prev, state: { ...prev.state, isPlaying: false, time: msg.time, lastUpdated: Date.now() } } : null,
+            prev
+              ? {
+                  ...prev,
+                  state: {
+                    ...prev.state,
+                    isPlaying: false,
+                    time: msg.time,
+                    lastUpdated: Date.now(),
+                  },
+                }
+              : null,
           );
           break;
         }
@@ -775,7 +845,9 @@ export function useWatchParty({
             if (onRemoteSeekRef.current) onRemoteSeekRef.current(msg.time);
           }, 400);
           setRoom((prev) =>
-            prev ? { ...prev, state: { ...prev.state, time: msg.time, lastUpdated: Date.now() } } : null,
+            prev
+              ? { ...prev, state: { ...prev.state, time: msg.time, lastUpdated: Date.now() } }
+              : null,
           );
           break;
         }
@@ -801,7 +873,11 @@ export function useWatchParty({
           break;
         }
         case "CHANGE_MEDIA": {
-          if ("senderId" in msg && currentAccountIdRef.current !== null && msg.senderId === currentAccountIdRef.current) {
+          if (
+            "senderId" in msg &&
+            currentAccountIdRef.current !== null &&
+            msg.senderId === currentAccountIdRef.current
+          ) {
             break;
           }
           if (onRemoteMediaChangeRef.current) {

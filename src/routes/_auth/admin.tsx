@@ -175,12 +175,16 @@ function AdminPage() {
     setRedirectMessage(null);
     const form = event.currentTarget;
     const vixsrcDomain = (form.elements.namedItem("vixsrcDomain") as HTMLInputElement).value;
-    const result = await updateDomainSettings({ data: { vixsrcDomain } });
+    const bingeapiDomain = (form.elements.namedItem("bingeapiDomain") as HTMLInputElement).value;
+    const result = await updateDomainSettings({
+      data: { vixsrcDomain, bingeapiDomain },
+    });
     if (!result.ok) {
       setError(result.message ?? t("misc_error"));
       return;
     }
     await queryClient.invalidateQueries({ queryKey: domainSettingsQuery.queryKey });
+    await queryClient.invalidateQueries({ queryKey: ["player-config"] });
     setError(null);
     setRedirectMessage({
       type: "success",
@@ -362,7 +366,7 @@ function AdminPage() {
           <div className="space-y-2">
             <Label htmlFor="admin-vixsrcDomain">{t("admin_playbackDomain")}</Label>
             <Input
-              key={(domainSettings as DomainSettings).vixsrcDomain}
+              key={`vixsrc-${(domainSettings as DomainSettings).vixsrcDomain}`}
               id="admin-vixsrcDomain"
               name="vixsrcDomain"
               defaultValue={(domainSettings as DomainSettings).vixsrcDomain}
@@ -370,6 +374,19 @@ function AdminPage() {
               className="font-mono max-w-md"
               required
             />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="admin-bingeapiDomain">{t("admin_bingeapiDomain")}</Label>
+            <Input
+              key={`bingeapi-${(domainSettings as DomainSettings).bingeapiDomain ?? ""}`}
+              id="admin-bingeapiDomain"
+              name="bingeapiDomain"
+              defaultValue={(domainSettings as DomainSettings).bingeapiDomain ?? ""}
+              placeholder="bingeapi.st"
+              className="font-mono max-w-md"
+            />
+            <p className="text-xs text-muted-foreground">{t("admin_bingeapiDomainHint")}</p>
           </div>
 
           {redirectMessage ? (

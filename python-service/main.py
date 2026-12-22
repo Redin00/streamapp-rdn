@@ -102,12 +102,14 @@ log = logging.getLogger("streaming-dashboard")
 # --------------------------------------------------------------------------- #
 
 DEFAULT_VIXSRC_DOMAIN = "vixsrc.to"
+DEFAULT_BINGEAPI_DOMAIN = "bingeapi.st"
 DEFAULT_TMDB_API_KEY = "8c247ea0b4b56ed2ff7d41c9a833aa77"
 
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip() or DEFAULT_TMDB_API_KEY
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 
 VIXSRC_DOMAIN = ""
+BINGEAPI_DOMAIN = ""
 CACHE_TTL = int(os.environ.get("SC_CACHE_TTL", "1800"))
 CORS_ORIGINS = [
     origin.strip()
@@ -146,6 +148,9 @@ SC_BASE_URL = os.environ.get("SC_BASE_URL")
 init_db()
 VIXSRC_DOMAIN = get_setting(
     "vixsrc_domain", os.environ.get("SC_VIXSRC_DOMAIN", DEFAULT_VIXSRC_DOMAIN)
+).strip()
+BINGEAPI_DOMAIN = get_setting(
+    "bingeapi_domain", os.environ.get("SC_BINGEAPI_DOMAIN", DEFAULT_BINGEAPI_DOMAIN)
 ).strip()
 bootstrap_admin()
 
@@ -310,10 +315,16 @@ MAX_CATALOGUE_PAGES = 500
 _cache: Dict[str, Tuple[float, Any]] = {}
 
 
-def configure_domains(vixsrc_domain: str, sc_domain: Optional[str] = None) -> None:
-    global VIXSRC_DOMAIN, _last_vixsrc_redirect_check
+def configure_domains(
+    vixsrc_domain: str,
+    sc_domain: Optional[str] = None,
+    bingeapi_domain: Optional[str] = None,
+) -> None:
+    global VIXSRC_DOMAIN, BINGEAPI_DOMAIN, _last_vixsrc_redirect_check
     domain_changed = vixsrc_domain != VIXSRC_DOMAIN
     VIXSRC_DOMAIN = vixsrc_domain
+    if bingeapi_domain is not None:
+        BINGEAPI_DOMAIN = bingeapi_domain
     _last_vixsrc_redirect_check = 0.0
     if domain_changed:
         _cache.clear()
@@ -931,32 +942,50 @@ def health():
         "ok": True,
         "domain": VIXSRC_DOMAIN,
         "vixsrc_domain": VIXSRC_DOMAIN,
+        "bingeapi_domain": BINGEAPI_DOMAIN,
         "tmdb_configured": bool(key),
         "vixsrc_movies_count": len(_vixsrc_movies),
         "vixsrc_tv_count": len(_vixsrc_tv),
     }
 
 
+def _validate_public_domain(value: str, *, allow_empty: bool = False) -> str:
+    cleaned = value.strip().removeprefix("https://").removeprefix("http://").rstrip("/").lower()
+    if allow_empty and not cleaned:
+        return ""
+    if not cleaned or "/" in cleaned or " " in cleaned:
+        raise ValueError("domain must be a hostname without a scheme or path")
+    if not is_safe_public_hostname(cleaned, extra_blocked=BLOCKED_HOST_PATTERNS):
+        raise ValueError("domain must be a valid public hostname (private IPs and internal hosts are forbidden)")
+    if not verify_hostname_not_private_ip(cleaned):
+        raise ValueError("domain resolves to a private or non-public IP address")
+    return cleaned
+
+
 class DomainSettings(BaseModel):
     vixsrcDomain: str = Field(min_length=1, max_length=253)
+    bingeapiDomain: Optional[str] = Field(default=None, max_length=253)
     scDomain: Optional[str] = Field(default=None, max_length=253)
 
     @field_validator("vixsrcDomain")
     @classmethod
     def validate_domain(cls, value: str) -> str:
-        value = value.strip().removeprefix("https://").removeprefix("http://").rstrip("/").lower()
-        if not value or "/" in value or " " in value:
-            raise ValueError("domain must be a hostname without a scheme or path")
-        if not is_safe_public_hostname(value, extra_blocked=BLOCKED_HOST_PATTERNS):
-            raise ValueError("domain must be a valid public hostname (private IPs and internal hosts are forbidden)")
-        if not verify_hostname_not_private_ip(value):
-            raise ValueError("domain resolves to a private or non-public IP address")
-        return value
+        return _validate_public_domain(value, allow_empty=False)
+
+    @field_validator("bingeapiDomain")
+    @classmethod
+    def validate_optional_domain(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _validate_public_domain(value, allow_empty=True)
 
 
 @app.get("/settings/domains")
 def get_domain_settings(_: Dict[str, Any] = Depends(require_admin)):
-    return {"vixsrcDomain": VIXSRC_DOMAIN}
+    return {
+        "vixsrcDomain": get_setting("vixsrc_domain", VIXSRC_DOMAIN),
+        "bingeapiDomain": get_setting("bingeapi_domain", BINGEAPI_DOMAIN),
+    }
 
 
 @app.put("/settings/domains")
@@ -964,8 +993,16 @@ def update_domain_settings(
     body: DomainSettings, _: Dict[str, Any] = Depends(require_admin)
 ):
     set_setting("vixsrc_domain", body.vixsrcDomain)
-    configure_domains(body.vixsrcDomain)
-    return {"vixsrcDomain": body.vixsrcDomain}
+    if body.bingeapiDomain is not None:
+        set_setting("bingeapi_domain", body.bingeapiDomain)
+    configure_domains(
+        body.vixsrcDomain,
+        bingeapi_domain=body.bingeapiDomain,
+    )
+    return {
+        "vixsrcDomain": VIXSRC_DOMAIN,
+        "bingeapiDomain": BINGEAPI_DOMAIN,
+    }
 
 
 @app.post("/settings/domains/check-redirect")
@@ -975,12 +1012,27 @@ def check_domain_redirect_endpoint(_: Dict[str, Any] = Depends(require_admin)):
 
 @app.get("/player")
 def player():
-    """Playback embed host, so the dashboard can build iframe URLs client-side."""
+    """Playback embed hosts, so the dashboard can build iframe URLs client-side."""
     _, vixsrc_domain = current_domains()
+    bingeapi_domain = get_setting("bingeapi_domain", BINGEAPI_DOMAIN).strip()
     return {
         "provider": "vixsrc",
         "domain": vixsrc_domain,
         "enabled": bool(vixsrc_domain),
+        "providers": [
+            {
+                "id": "bingeapi",
+                "label": "BingeAPI",
+                "domain": bingeapi_domain,
+                "enabled": bool(bingeapi_domain),
+            },
+            {
+                "id": "vixsrc",
+                "label": "Vixsrc",
+                "domain": vixsrc_domain,
+                "enabled": bool(vixsrc_domain),
+            },
+        ],
     }
 
 

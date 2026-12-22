@@ -431,6 +431,53 @@ class TestWatchParty(unittest.TestCase):
         projected_time = get_res.json()["state"]["time"]
         self.assertGreater(projected_time, 120.3)
 
+    def test_media_payload_validates_provider_and_preserves_time(self):
+        for valid_provider in ("vixsrc", "bingeapi"):
+            m = MediaPayload(slug="550-fight-club", type="movie", provider=valid_provider)
+            self.assertEqual(m.provider, valid_provider)
+
+        with self.assertRaises(Exception):
+            MediaPayload(slug="550-fight-club", type="movie", provider="bad-provider")
+
+        create_res = self.client.post(
+            "/party/create",
+            json={
+                "media": {
+                    "slug": "550-fight-club",
+                    "tmdbId": 550,
+                    "type": "movie",
+                    "titleName": "Fight Club",
+                    "provider": "vixsrc",
+                },
+                "initialTime": 95.0,
+                "isPlaying": True,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(create_res.status_code, 200)
+        code = create_res.json()["code"]
+
+        change_res = self.client.post(
+            f"/party/{code}/event",
+            json={
+                "type": "CHANGE_MEDIA",
+                "media": {
+                    "slug": "550-fight-club",
+                    "tmdbId": 550,
+                    "type": "movie",
+                    "titleName": "Fight Club",
+                    "provider": "bingeapi",
+                },
+                "time": 95.0,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(change_res.status_code, 200)
+        room = change_res.json()["room"]
+        self.assertEqual(room["media"]["provider"], "bingeapi")
+        self.assertEqual(room["state"]["time"], 95.0)
+        self.assertTrue(room["state"]["isPlaying"])
+
 
 if __name__ == "__main__":
     unittest.main()

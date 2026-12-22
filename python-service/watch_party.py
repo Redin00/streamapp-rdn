@@ -217,6 +217,7 @@ class MediaPayload(BaseModel):
     episode: Optional[int] = Field(default=None, ge=0, le=10000)
     titleName: Optional[str] = Field(default=None, max_length=300)
     lang: Optional[str] = Field(default=None, max_length=12)
+    provider: Optional[str] = Field(default=None, max_length=24)
 
     @field_validator("slug")
     @classmethod
@@ -249,6 +250,18 @@ class MediaPayload(BaseModel):
             return None
         if not all(c.isalpha() or c == "-" for c in cleaned) or len(cleaned) > 10:
             raise ValueError("invalid language code")
+        return cleaned
+
+    @field_validator("provider")
+    @classmethod
+    def provider_ok(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if cleaned not in ("vixsrc", "bingeapi"):
+            raise ValueError("invalid provider")
         return cleaned
 
 

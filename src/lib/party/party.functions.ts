@@ -13,6 +13,7 @@ const mediaSchema = z.object({
   episode: z.number().nullable().optional(),
   titleName: z.string().max(300).optional(),
   lang: z.string().max(12).optional(),
+  provider: z.enum(["vixsrc", "bingeapi"]).nullable().optional(),
 });
 
 const createPartySchema = z.object({

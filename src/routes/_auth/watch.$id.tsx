@@ -1,7 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, createFileRoute, notFound } from "@tanstack/react-router";
 import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, ChevronDown, Languages, Loader2, Maximize, Minimize, Pause, Play, RotateCcw, Users } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  Languages,
+  Loader2,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  Server,
+  SkipBack,
+  SkipForward,
+  Users,
+} from "lucide-react";
 import { z } from "zod";
 
 import { HlsPlayer, type HlsPlayerHandle } from "@/components/HlsPlayer";
@@ -18,16 +33,21 @@ import {
 import { useBrowserInfo } from "@/hooks/use-browser-info";
 import { historyQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
-import {
-  getWatchMarker,
-  recordPlay,
-  updateWatchMarker,
-} from "@/lib/library.functions";
+import { getWatchMarker, recordPlay, updateWatchMarker } from "@/lib/library.functions";
 import { getOrCreateGuestId, useWatchParty } from "@/lib/party/party-client";
 import { createPartyRoom, getPartyRoom } from "@/lib/party/party.functions";
 import type { PartyMedia } from "@/lib/party/types";
+import { sanitizeBackTarget } from "@/lib/navigation";
 import { getPlayerConfig, getStreamSource, getTitle } from "@/lib/streaming.functions";
-import { buildEmbedUrl } from "@/lib/streaming/player";
+import {
+  buildEmbedUrl,
+  formatPlaybackTime,
+  getDefaultProviderForLang,
+  getEnabledProviders,
+  parsePlaybackTime,
+  sendBingeCommand,
+} from "@/lib/streaming/player";
+import type { PlayerProviderId } from "@/lib/streaming/types";
 import { useTranslation } from "@/lib/i18n-hook";
 
 const titleQuery = (id: string) =>
@@ -67,17 +87,31 @@ interface PlayerMessagePayload {
   value?: number | undefined;
 }
 
-
 export const Route = createFileRoute("/_auth/watch/$id")({
-  validateSearch: (search: Record<string, unknown>) => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): {
+    s?: number | undefined;
+    e?: number | undefined;
+    party?: string | undefined;
+    from?: string | undefined;
+  } => {
     const parsed = z
       .object({
         s: z.coerce.number().int().positive().optional(),
         e: z.coerce.number().int().positive().optional(),
         party: z.string().optional(),
+        from: z.string().max(500).optional(),
       })
       .safeParse(search);
-    return parsed.success ? parsed.data : {};
+    if (!parsed.success) return {};
+    const safeFrom = sanitizeBackTarget(parsed.data.from);
+    return {
+      s: parsed.data.s,
+      e: parsed.data.e,
+      party: parsed.data.party,
+      ...(safeFrom ? { from: safeFrom } : {}),
+    };
   },
   loader: async ({ context, params }) => {
     const [title] = await Promise.all([
@@ -102,7 +136,8 @@ export const Route = createFileRoute("/_auth/watch/$id")({
 
 function WatchPage() {
   const { id } = Route.useParams();
-  const { s, e, party: searchPartyCode } = Route.useSearch();
+  const { s, e, party: searchPartyCode, from } = Route.useSearch();
+  const safeFrom = sanitizeBackTarget(from);
   const { viewer } = Route.useRouteContext();
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
@@ -134,9 +169,7 @@ function WatchPage() {
       }
     }
     if (title && title.seasons) {
-      const currentSeasonIndex = title.seasons.findIndex(
-        (sn) => sn.number === activeSeason.number,
-      );
+      const currentSeasonIndex = title.seasons.findIndex((sn) => sn.number === activeSeason.number);
       if (currentSeasonIndex >= 0 && currentSeasonIndex < title.seasons.length - 1) {
         const nextSeason = title.seasons[currentSeasonIndex + 1];
         if (nextSeason && nextSeason.episodes && nextSeason.episodes.length > 0) {
@@ -165,6 +198,25 @@ function WatchPage() {
   const [selectedLang, setSelectedLang] = useState<string>(siteLang);
   const partyLangRef = useRef<string>(siteLang);
 
+  const enabledProviders = useMemo(() => getEnabledProviders(player), [player]);
+  const defaultProviderId: PlayerProviderId = useMemo(
+    () => getDefaultProviderForLang(player, siteLang),
+    [player, siteLang],
+  );
+  const [selectedProvider, setSelectedProvider] = useState<PlayerProviderId>(defaultProviderId);
+
+  // Ensure selectedProvider stays valid if /admin disables the current server
+  useEffect(() => {
+    if (enabledProviders.length === 0) return;
+    if (!enabledProviders.some((p) => p.id === selectedProvider)) {
+      const fallback = getDefaultProviderForLang(player, selectedLang);
+      setSelectedProvider(fallback);
+    }
+  }, [enabledProviders, selectedProvider, player, selectedLang]);
+
+  const activeProviderConfig =
+    enabledProviders.find((p) => p.id === selectedProvider) ?? enabledProviders[0];
+
   const embedUrl = title?.tmdbId
     ? buildEmbedUrl(player, {
         tmdbId: title.tmdbId,
@@ -172,11 +224,20 @@ function WatchPage() {
         season: activeSeason?.number,
         episode: activeEpisode?.number,
         lang: selectedLang,
+        provider: selectedProvider,
+        inParty: Boolean(searchPartyCode),
       })
     : null;
 
   const streamQuery = useQuery({
-    queryKey: ["stream", title?.tmdbId, title?.type, activeSeason?.number, activeEpisode?.number, selectedLang],
+    queryKey: [
+      "stream",
+      title?.tmdbId,
+      title?.type,
+      activeSeason?.number,
+      activeEpisode?.number,
+      selectedLang,
+    ],
     queryFn: () => {
       if (!title?.tmdbId) return null;
       return getStreamSource({
@@ -189,12 +250,13 @@ function WatchPage() {
         },
       });
     },
-    enabled: Boolean(title?.tmdbId && !embedUrl),
+    enabled: Boolean(title?.tmdbId && selectedProvider === "vixsrc" && !embedUrl),
     retry: false,
     staleTime: 5 * 60 * 1000,
   });
 
-  const playlistUrl = !embedUrl ? (streamQuery.data?.playlistUrl ?? null) : null;
+  const playlistUrl =
+    selectedProvider === "vixsrc" && !embedUrl ? (streamQuery.data?.playlistUrl ?? null) : null;
 
   // --- resume position ---
 
@@ -203,6 +265,34 @@ function WatchPage() {
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const playLoggedRef = useRef(false);
   const latestSecondsRef = useRef<number | null>(null);
+  const [hasPlayerTelemetry, setHasPlayerTelemetry] = useState(false);
+  const hasTelemetryRef = useRef(false);
+  const bingeReadyRef = useRef(false);
+  const activeProviderRef = useRef<PlayerProviderId>(selectedProvider);
+  activeProviderRef.current = selectedProvider;
+  const activeEmbedUrlRef = useRef<string | null>(embedUrl);
+  const pendingBingeSeekRef = useRef<{ time: number; autoplay?: boolean | undefined } | null>(null);
+  const [bingeServerName, setBingeServerName] = useState<string | null>(null);
+  const [fallbackTimerRunning, setFallbackTimerRunning] = useState(false);
+  const [displaySeconds, setDisplaySeconds] = useState(0);
+  const [seekInput, setSeekInput] = useState("");
+  const currentMediaInfoRef = useRef<{
+    tmdbId: number | null;
+    type: "movie" | "tv";
+    season: number | undefined;
+    episode: number | undefined;
+  }>({
+    tmdbId: title?.tmdbId ?? null,
+    type: title?.type ?? "movie",
+    season: activeSeason?.number,
+    episode: activeEpisode?.number,
+  });
+  currentMediaInfoRef.current = {
+    tmdbId: title?.tmdbId ?? null,
+    type: title?.type ?? "movie",
+    season: activeSeason?.number,
+    episode: activeEpisode?.number,
+  };
 
   const playbackDurationSeconds = (activeEpisode?.duration || title?.runtime || 0) * 60;
 
@@ -252,6 +342,7 @@ function WatchPage() {
   }, [isPausedByRemote]);
 
   const [vixsrcEmbedUrl, setVixsrcEmbedUrl] = useState<string | null>(null);
+  activeEmbedUrlRef.current = vixsrcEmbedUrl ?? embedUrl;
   // Incremented to force the iframe to fully remount when remote sync requires a reload
   const [vixsrcIframeKey, setVixsrcIframeKey] = useState(0);
   const REMOTE_SUPPRESS_MS = 500; // ms, covers unloading previous iframe teardown during remote sync
@@ -271,9 +362,11 @@ function WatchPage() {
         webkitFullscreenElement?: Element | null;
         webkitExitFullscreen?: () => Promise<void> | void;
       };
-      const container = playerContainerRef.current as (HTMLDivElement & {
-        webkitRequestFullscreen?: () => Promise<void> | void;
-      }) | null;
+      const container = playerContainerRef.current as
+        | (HTMLDivElement & {
+            webkitRequestFullscreen?: () => Promise<void> | void;
+          })
+        | null;
 
       if (isCssFullscreen) {
         setIsCssFullscreen(false);
@@ -424,25 +517,37 @@ function WatchPage() {
     targetTime: number;
     autoplay: boolean;
     lang: string;
+    provider: PlayerProviderId;
     ts: number;
   } | null>(null);
 
-  // Helper to safely re-generate the iframe embed URL and remount the iframe for Vixsrc
-  const reloadVixsrc = useCallback(
-    (startAt?: number, autoplay?: boolean, forcedLang?: string, isRemoteTriggered = false) => {
+  // Helper to safely re-generate the iframe embed URL and remount the iframe for the active provider
+  const reloadPlayer = useCallback(
+    (
+      startAt?: number,
+      autoplay?: boolean,
+      forcedLang?: string,
+      isRemoteTriggered = false,
+      forcedProvider?: PlayerProviderId,
+    ) => {
       if (!title?.tmdbId || !player) return;
       const numericStart =
         typeof startAt === "number" && Number.isFinite(startAt) && startAt >= 0
           ? Math.floor(startAt)
           : undefined;
+      const providerToUse = forcedProvider ?? selectedProvider;
       // In Vixsrc (vixsrc-1BuQSlV5.js), on("ready") runs:
       //   const e = a.get("startAt"); e ? n.seek(parseInt(e)) : n.play(!1);
       // If startAt is omitted, Vixsrc calls n.play(false) which pauses the player.
       // Passing startAt >= 1 when autoplay=true forces Vixsrc to seek and play.
       const effectiveStartAt =
-        autoplay === true
-          ? Math.max(1, numericStart ?? 1)
-          : numericStart;
+        providerToUse === "vixsrc"
+          ? autoplay === true
+            ? Math.max(1, numericStart ?? 1)
+            : numericStart
+          : numericStart !== undefined && numericStart > 0
+            ? numericStart
+            : undefined;
       const langToUse = forcedLang || selectedLang || (locale === "en" ? "en" : "it");
       const mediaKey = `${title.tmdbId}:${activeSeason?.number ?? 0}:${activeEpisode?.number ?? 0}`;
       const now = Date.now();
@@ -452,6 +557,7 @@ function WatchPage() {
       if (
         prevMeta &&
         prevMeta.mediaKey === mediaKey &&
+        prevMeta.provider === providerToUse &&
         prevMeta.lang === langToUse &&
         prevMeta.autoplay === Boolean(autoplay) &&
         Math.abs(prevMeta.targetTime - (numericStart ?? 0)) <= 2 &&
@@ -468,6 +574,8 @@ function WatchPage() {
         startAt: effectiveStartAt,
         autoplay,
         lang: langToUse,
+        provider: providerToUse,
+        inParty: Boolean(partyRef.current.room || searchPartyCode),
       });
       if (nextUrl) {
         lastRemoteReloadRef.current = isRemoteTriggered ? now : 0;
@@ -476,10 +584,28 @@ function WatchPage() {
           targetTime: numericStart ?? 0,
           autoplay: Boolean(autoplay),
           lang: langToUse,
+          provider: providerToUse,
           ts: now,
         };
         if (numericStart !== undefined) {
           latestSecondsRef.current = numericStart;
+          setDisplaySeconds(numericStart);
+        }
+        hasTelemetryRef.current = false;
+        setHasPlayerTelemetry(false);
+        bingeReadyRef.current = false;
+        setBingeServerName(null);
+        activeEmbedUrlRef.current = nextUrl;
+        if (
+          providerToUse === "bingeapi" &&
+          ((numericStart !== undefined && numericStart > 0) || autoplay !== undefined)
+        ) {
+          pendingBingeSeekRef.current = {
+            time: numericStart ?? 0,
+            autoplay,
+          };
+        } else {
+          pendingBingeSeekRef.current = null;
         }
         setVixsrcEmbedUrl(nextUrl);
         setVixsrcIframeKey((k) => {
@@ -496,7 +622,16 @@ function WatchPage() {
         });
       }
     },
-    [title, player, activeSeason?.number, activeEpisode?.number, selectedLang, locale],
+    [
+      title,
+      player,
+      activeSeason?.number,
+      activeEpisode?.number,
+      selectedLang,
+      selectedProvider,
+      locale,
+      searchPartyCode,
+    ],
   );
 
   const isLeavingPartyRef = useRef(false);
@@ -558,22 +693,35 @@ function WatchPage() {
           hlsPlayerRef.current?.seek(time);
         }
         hlsPlayerRef.current?.play();
+      } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        // Bidirectional zero-reload control via BingeAPI postMessage
+        const cur = latestSecondsRef.current ?? 0;
+        setIsLocalPlaying(true);
+        isLocalPlayingRef.current = true;
+        remoteActionRef.current = { type: "play", ts: Date.now() };
+        latestSecondsRef.current = time;
+        setDisplaySeconds(Math.floor(Math.max(0, time)));
+        if (Math.abs(cur - time) > 2.0) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
+        }
+        sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
       } else {
         const cur = latestSecondsRef.current ?? 0;
         setIsLocalPlaying(true);
         isLocalPlayingRef.current = true;
         remoteActionRef.current = { type: "play", ts: Date.now() };
         latestSecondsRef.current = time;
+        setDisplaySeconds(Math.floor(Math.max(0, time)));
 
         if (wasPaused) {
           lastReloadMetaRef.current = null;
-          reloadVixsrc(time, true, undefined, true);
+          reloadPlayer(time, true, undefined, true);
         } else if (Math.abs(cur - time) > 3.0) {
-          reloadVixsrc(time, true, undefined, true);
+          reloadPlayer(time, true, undefined, true);
         }
       }
     },
-    [playlistUrl, hlsFailed, reloadVixsrc],
+    [playlistUrl, hlsFailed, reloadPlayer],
   );
 
   const onRemotePause = useCallback(
@@ -601,13 +749,22 @@ function WatchPage() {
       isPausedByRemoteRef.current = true;
       setIsLocalPlaying(false);
       isLocalPlayingRef.current = false;
+      setFallbackTimerRunning(false);
       latestSecondsRef.current = time;
+      setDisplaySeconds(Math.floor(Math.max(0, time)));
       remoteActionRef.current = { type: "pause", ts: Date.now() };
       if (playlistUrl && !hlsFailed) {
         hlsPlayerRef.current?.pause();
         const cur = hlsPlayerRef.current?.getCurrentTime() ?? 0;
         if (Math.abs(cur - time) > 1.5) {
           hlsPlayerRef.current?.seek(time);
+        }
+      } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        // Keep exact paused frame visible via bidirectional postMessage (no unmount/reload)
+        const cur = latestSecondsRef.current ?? 0;
+        sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+        if (Math.abs(cur - time) > 1.5) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
         }
       }
     },
@@ -631,11 +788,14 @@ function WatchPage() {
       }
       pendingSeekEventAtRef.current = 0;
       latestSecondsRef.current = time;
+      setDisplaySeconds(Math.floor(Math.max(0, time)));
       setIsEnded(false);
       isEndedRef.current = false;
       remoteActionRef.current = { type: "seek", ts: Date.now() };
       if (playlistUrl && !hlsFailed) {
         hlsPlayerRef.current?.seek(time);
+      } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
       } else {
         if (remoteSeekDebounceRef.current) {
           clearTimeout(remoteSeekDebounceRef.current);
@@ -643,12 +803,12 @@ function WatchPage() {
         remoteSeekDebounceRef.current = setTimeout(() => {
           remoteSeekDebounceRef.current = null;
           if (!isPausedByRemoteRef.current) {
-            reloadVixsrc(time, !isRoomPausedRef.current, undefined, true);
+            reloadPlayer(time, !isRoomPausedRef.current, undefined, true);
           }
         }, 180);
       }
     },
-    [playlistUrl, hlsFailed, reloadVixsrc],
+    [playlistUrl, hlsFailed, reloadPlayer],
   );
 
   const onRemoteMediaChange = useCallback(
@@ -660,8 +820,7 @@ function WatchPage() {
       const currentEpisode = activeEpisode?.number;
 
       const isDifferentEpisode =
-        media.type === "tv" &&
-        (targetSeason !== currentSeason || targetEpisode !== currentEpisode);
+        media.type === "tv" && (targetSeason !== currentSeason || targetEpisode !== currentEpisode);
 
       if (isDifferentSlug || isDifferentEpisode) {
         latestSecondsRef.current = 0;
@@ -685,14 +844,45 @@ function WatchPage() {
         return;
       }
 
-      if (media.lang && media.lang !== selectedLang) {
-        partyLangRef.current = media.lang;
-        setSelectedLang(media.lang);
+      const nextProvider =
+        media.provider &&
+        media.provider !== selectedProvider &&
+        enabledProviders.some((p) => p.id === media.provider)
+          ? media.provider
+          : undefined;
+      const nextLang = media.lang && media.lang !== selectedLang ? media.lang : undefined;
+
+      if (nextProvider || nextLang) {
+        if (nextProvider) {
+          setSelectedProvider(nextProvider);
+        }
+        if (nextLang) {
+          partyLangRef.current = nextLang;
+          setSelectedLang(nextLang);
+        }
         const cur = latestSecondsRef.current ?? 0;
-        reloadVixsrc(cur > 0 ? cur : undefined, isLocalPlayingRef.current, media.lang, true);
+        lastReloadMetaRef.current = null;
+        reloadPlayer(
+          cur > 0 ? cur : undefined,
+          isLocalPlayingRef.current,
+          nextLang ?? selectedLang,
+          true,
+          nextProvider ?? selectedProvider,
+        );
       }
     },
-    [slug, activeSeason, activeEpisode, navigate, partyCode, searchPartyCode, selectedLang, reloadVixsrc],
+    [
+      slug,
+      activeSeason,
+      activeEpisode,
+      navigate,
+      partyCode,
+      searchPartyCode,
+      selectedLang,
+      selectedProvider,
+      enabledProviders,
+      reloadPlayer,
+    ],
   );
 
   const getCurrentTime = useCallback(() => {
@@ -747,10 +937,10 @@ function WatchPage() {
 
   const isRoomMatchingMedia = Boolean(
     party.room?.media &&
-      party.room.media.slug === slug &&
-      (party.room.media.type !== "tv" ||
-        ((party.room.media.season ?? 1) === (activeSeason?.number ?? 1) &&
-          (party.room.media.episode ?? 1) === (activeEpisode?.number ?? 1))),
+    party.room.media.slug === slug &&
+    (party.room.media.type !== "tv" ||
+      ((party.room.media.season ?? 1) === (activeSeason?.number ?? 1) &&
+        (party.room.media.episode ?? 1) === (activeEpisode?.number ?? 1))),
   );
 
   const currentMediaKey = `${slug}:${season}:${episode}`;
@@ -801,8 +991,7 @@ function WatchPage() {
     const currentSeason = activeSeason?.number;
     const currentEpisode = activeEpisode?.number;
     const isDifferentEpisode =
-      media.type === "tv" &&
-      (targetSeason !== currentSeason || targetEpisode !== currentEpisode);
+      media.type === "tv" && (targetSeason !== currentSeason || targetEpisode !== currentEpisode);
 
     if (isDifferentSlug || isDifferentEpisode) {
       latestSecondsRef.current = 0;
@@ -828,18 +1017,46 @@ function WatchPage() {
     }
 
     const isDifferentLang = Boolean(media.lang && media.lang !== selectedLang);
-    if (isDifferentLang) {
-      setSelectedLang(media.lang!);
-      partyLangRef.current = media.lang!;
+    const isDifferentProvider = Boolean(
+      media.provider &&
+      media.provider !== selectedProvider &&
+      enabledProviders.some((p) => p.id === media.provider),
+    );
+    if (isDifferentLang || isDifferentProvider) {
+      const nextLang = isDifferentLang && media.lang ? media.lang : selectedLang;
+      const nextProvider =
+        isDifferentProvider && media.provider ? media.provider : selectedProvider;
+      if (isDifferentLang && media.lang) {
+        setSelectedLang(media.lang);
+        partyLangRef.current = media.lang;
+      }
+      if (isDifferentProvider && media.provider) {
+        setSelectedProvider(media.provider);
+      }
       const cur = latestSecondsRef.current ?? party.room.state.time ?? 0;
-      reloadVixsrc(cur > 0 ? cur : undefined, isLocalPlaying, media.lang!);
+      lastReloadMetaRef.current = null;
+      reloadPlayer(cur > 0 ? cur : undefined, isLocalPlaying, nextLang, true, nextProvider);
     }
-  }, [party.room, party.isHost, slug, activeSeason?.number, activeEpisode?.number, navigate, partyCode, searchPartyCode, selectedLang, isLocalPlaying, reloadVixsrc]);
+  }, [
+    party.room,
+    party.isHost,
+    slug,
+    activeSeason?.number,
+    activeEpisode?.number,
+    navigate,
+    partyCode,
+    searchPartyCode,
+    selectedLang,
+    selectedProvider,
+    enabledProviders,
+    isLocalPlaying,
+    reloadPlayer,
+  ]);
 
-  // Broadcast media changes when switching episodes or language (host or guest)
+  // Broadcast media changes when switching episodes, language, or server (host or guest)
   useEffect(() => {
     if (!party.room || !title) return;
-    const mediaKey = `${slug}:${season}:${episode}:${selectedLang}`;
+    const mediaKey = `${slug}:${season}:${episode}:${selectedLang}:${selectedProvider}`;
     if (lastBroadcastMediaRef.current === mediaKey) return;
 
     const prevMedia = party.room.media;
@@ -848,8 +1065,9 @@ function WatchPage() {
       prevMedia.slug === slug &&
       (title.type !== "tv" ||
         ((prevMedia.season ?? 1) === (activeSeason?.number ?? 1) &&
-         (prevMedia.episode ?? 1) === (activeEpisode?.number ?? 1))) &&
-      (!prevMedia.lang || prevMedia.lang === selectedLang);
+          (prevMedia.episode ?? 1) === (activeEpisode?.number ?? 1))) &&
+      (!prevMedia.lang || prevMedia.lang === selectedLang) &&
+      (!prevMedia.provider || prevMedia.provider === selectedProvider);
 
     if (isSameAsRoomMedia) {
       lastBroadcastMediaRef.current = mediaKey;
@@ -861,7 +1079,7 @@ function WatchPage() {
       prevMedia.slug !== slug ||
       (title.type === "tv" &&
         ((prevMedia.season ?? 1) !== (activeSeason?.number ?? 1) ||
-         (prevMedia.episode ?? 1) !== (activeEpisode?.number ?? 1)));
+          (prevMedia.episode ?? 1) !== (activeEpisode?.number ?? 1)));
 
     lastBroadcastMediaRef.current = mediaKey;
 
@@ -869,6 +1087,7 @@ function WatchPage() {
     const timeToSend = isDifferentMedia ? 0 : (latestSecondsRef.current ?? 0);
     if (isDifferentMedia) {
       latestSecondsRef.current = 0;
+      setDisplaySeconds(0);
       setIsEnded(false);
       isEndedRef.current = false;
       isRoomPausedRef.current = true;
@@ -876,6 +1095,7 @@ function WatchPage() {
       isPausedByRemoteRef.current = true;
       setIsLocalPlaying(false);
       isLocalPlayingRef.current = false;
+      setFallbackTimerRunning(false);
       lastReloadMetaRef.current = null;
     }
 
@@ -888,15 +1108,34 @@ function WatchPage() {
         episode: activeEpisode?.number,
         titleName: title.name,
         lang: selectedLang,
+        provider: selectedProvider,
       },
       timeToSend,
     );
-  }, [party.room, party.sendChangeMedia, slug, season, episode, selectedLang, title, activeSeason, activeEpisode]);
+  }, [
+    party.room,
+    party.sendChangeMedia,
+    slug,
+    season,
+    episode,
+    selectedLang,
+    selectedProvider,
+    title,
+    activeSeason,
+    activeEpisode,
+  ]);
 
   const handleLanguageChange = useCallback(
     (newLang: string) => {
+      const nextProvider = getDefaultProviderForLang(player, newLang);
       setSelectedLang(newLang);
       partyLangRef.current = newLang;
+      if (nextProvider !== selectedProvider) {
+        setSelectedProvider(nextProvider);
+        hasTelemetryRef.current = false;
+        setHasPlayerTelemetry(false);
+        setFallbackTimerRunning(false);
+      }
 
       const curTime = latestSecondsRef.current ?? party.room?.state?.time ?? 0;
       if (party.room && title) {
@@ -909,15 +1148,75 @@ function WatchPage() {
             episode: activeEpisode?.number,
             titleName: title.name,
             lang: newLang,
+            provider: nextProvider,
           },
           curTime,
         );
       }
 
       lastReloadMetaRef.current = null;
-      reloadVixsrc(curTime > 0 ? curTime : undefined, isLocalPlaying, newLang);
+      reloadPlayer(curTime > 0 ? curTime : undefined, isLocalPlaying, newLang, false, nextProvider);
     },
-    [party.room, party.sendChangeMedia, title, slug, activeSeason?.number, activeEpisode?.number, reloadVixsrc, isLocalPlaying],
+    [
+      player,
+      party.room,
+      party.sendChangeMedia,
+      title,
+      slug,
+      activeSeason?.number,
+      activeEpisode?.number,
+      selectedProvider,
+      reloadPlayer,
+      isLocalPlaying,
+    ],
+  );
+
+  const handleProviderChange = useCallback(
+    (newProvider: PlayerProviderId) => {
+      if (newProvider === selectedProvider) return;
+      setSelectedProvider(newProvider);
+      hasTelemetryRef.current = false;
+      setHasPlayerTelemetry(false);
+      setFallbackTimerRunning(false);
+
+      const curTime = latestSecondsRef.current ?? party.room?.state?.time ?? marker ?? 0;
+      if (party.room && title) {
+        party.sendChangeMedia(
+          {
+            slug,
+            tmdbId: title.tmdbId,
+            type: title.type,
+            season: activeSeason?.number,
+            episode: activeEpisode?.number,
+            titleName: title.name,
+            lang: selectedLang,
+            provider: newProvider,
+          },
+          curTime,
+        );
+      }
+
+      lastReloadMetaRef.current = null;
+      reloadPlayer(
+        curTime > 0 ? curTime : undefined,
+        isLocalPlayingRef.current,
+        selectedLang,
+        false,
+        newProvider,
+      );
+    },
+    [
+      selectedProvider,
+      party.room,
+      party.sendChangeMedia,
+      title,
+      slug,
+      activeSeason?.number,
+      activeEpisode?.number,
+      selectedLang,
+      marker,
+      reloadPlayer,
+    ],
   );
 
   // Automatically update video audio language when the site's locale is switched
@@ -938,9 +1237,7 @@ function WatchPage() {
     try {
       const rawTime = latestSecondsRef.current;
       const initialTime =
-        typeof rawTime === "number" && Number.isFinite(rawTime) && rawTime >= 0
-          ? rawTime
-          : 0;
+        typeof rawTime === "number" && Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
 
       const guestId = getOrCreateGuestId();
       const res = await createPartyRoom({
@@ -953,6 +1250,7 @@ function WatchPage() {
             episode: activeEpisode?.number ?? null,
             titleName: title.name,
             lang: selectedLang,
+            provider: selectedProvider,
           },
           initialTime,
           isPlaying: isLocalPlayingRef.current,
@@ -1016,6 +1314,14 @@ function WatchPage() {
 
       party.setRoom(res.room);
       setPartyDialogOpen(false);
+      let joinedProvider = selectedProvider;
+      if (
+        res.room.media?.provider &&
+        enabledProviders.some((p) => p.id === res.room?.media?.provider)
+      ) {
+        joinedProvider = res.room.media.provider;
+        setSelectedProvider(joinedProvider);
+      }
       if (res.room.media?.lang && res.room.media.lang !== selectedLang) {
         setSelectedLang(res.room.media.lang);
         partyLangRef.current = res.room.media.lang;
@@ -1023,8 +1329,8 @@ function WatchPage() {
       const targetMedia = res.room.media;
       if (targetMedia && targetMedia.slug) {
         const isDiffSlug = targetMedia.slug !== slug;
-        const targetSeason = targetMedia.type === "tv" ? targetMedia.season ?? 1 : undefined;
-        const targetEpisode = targetMedia.type === "tv" ? targetMedia.episode ?? 1 : undefined;
+        const targetSeason = targetMedia.type === "tv" ? (targetMedia.season ?? 1) : undefined;
+        const targetEpisode = targetMedia.type === "tv" ? (targetMedia.episode ?? 1) : undefined;
         const isDiffEp =
           targetMedia.type === "tv" &&
           (targetSeason !== activeSeason?.number || targetEpisode !== activeEpisode?.number);
@@ -1046,13 +1352,14 @@ function WatchPage() {
       if (res.room.state) {
         const roomTime = Math.max(0, res.room.state.time || 0);
         latestSecondsRef.current = roomTime;
+        setDisplaySeconds(Math.floor(roomTime));
         if (res.room.state.isPlaying) {
           isRoomPausedRef.current = false;
           setIsPausedByRemote(false);
           isPausedByRemoteRef.current = false;
           setIsLocalPlaying(true);
           isLocalPlayingRef.current = true;
-          reloadVixsrc(roomTime, true, res.room.media?.lang || undefined, true);
+          reloadPlayer(roomTime, true, res.room.media?.lang || undefined, true, joinedProvider);
         } else {
           isRoomPausedRef.current = true;
           setIsPausedByRemote(true);
@@ -1102,7 +1409,7 @@ function WatchPage() {
     });
   }, [id, navigate, party]);
 
-  // Initialize Vixsrc iframe URL once when media or marker is ready
+  // Initialize embed iframe URL once when media and marker are ready
   const initialVixsrcLoadedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!title?.tmdbId || !player || !markerLoaded) return;
@@ -1113,11 +1420,19 @@ function WatchPage() {
 
     initialVixsrcLoadedRef.current = mediaKey;
     const initialStart = party.room
-      ? (isRoomMatchingMedia && party.room.state?.time && party.room.state.time > 0
-          ? party.room.state.time
-          : undefined)
+      ? isRoomMatchingMedia && party.room.state?.time && party.room.state.time > 0
+        ? party.room.state.time
+        : undefined
       : (marker ?? undefined);
-    const effectiveRoomPlaying = party.room ? Boolean(isRoomMatchingMedia && party.room.state.isPlaying) : false;
+    if (initialStart !== undefined && Number.isFinite(initialStart)) {
+      latestSecondsRef.current = initialStart;
+      setDisplaySeconds(Math.floor(Math.max(0, initialStart)));
+    } else {
+      setDisplaySeconds(0);
+    }
+    const effectiveRoomPlaying = party.room
+      ? Boolean(isRoomMatchingMedia && party.room.state.isPlaying)
+      : false;
     const initialAutoplay = party.room ? effectiveRoomPlaying : undefined;
     if (party.room) {
       setIsLocalPlaying(effectiveRoomPlaying);
@@ -1125,14 +1440,11 @@ function WatchPage() {
       isRoomPausedRef.current = !effectiveRoomPlaying;
       setIsPausedByRemote(!effectiveRoomPlaying);
       isPausedByRemoteRef.current = !effectiveRoomPlaying;
-      if (initialStart !== undefined) {
-        latestSecondsRef.current = initialStart;
-      }
       if (!effectiveRoomPlaying) {
         lastReloadMetaRef.current = null;
       }
     }
-    reloadVixsrc(initialStart, initialAutoplay, undefined, Boolean(party.room));
+    reloadPlayer(initialStart, initialAutoplay, undefined, Boolean(party.room));
   }, [
     title?.tmdbId,
     player,
@@ -1145,7 +1457,7 @@ function WatchPage() {
     party.error,
     isRoomMatchingMedia,
     marker,
-    reloadVixsrc,
+    reloadPlayer,
   ]);
 
   // Load the marker from the server first; fall back to a localStorage copy
@@ -1313,7 +1625,152 @@ function WatchPage() {
     };
   }, []);
 
-  // Listen for player events (play, pause, seek, ended, timeupdate) from embed players (e.g. Vixsrc)
+  // Auto-start fallback resume clock when user clicks inside a silent cross-origin iframe
+  useEffect(() => {
+    if (hasPlayerTelemetry || !embedUrl || (playlistUrl && !hlsFailed)) return;
+    const onWindowBlur = () => {
+      if (
+        document.activeElement === iframeRef.current &&
+        !isPausedByRemoteRef.current &&
+        !isEndedRef.current
+      ) {
+        setFallbackTimerRunning(true);
+      }
+    };
+    window.addEventListener("blur", onWindowBlur);
+    return () => window.removeEventListener("blur", onWindowBlur);
+  }, [hasPlayerTelemetry, embedUrl, playlistUrl, hlsFailed]);
+
+  // Smart fallback clock: tracks estimated elapsed time and saves resume markers
+  // for secondary embed mirrors that emit no postMessage telemetry.
+  useEffect(() => {
+    if (!markerLoaded || hasPlayerTelemetry || !embedUrl || (playlistUrl && !hlsFailed)) return;
+    const shouldTick = party.room
+      ? isLocalPlaying && !isPausedByRemote && !isEnded
+      : fallbackTimerRunning;
+    if (!shouldTick) return;
+
+    let ticks = 0;
+    const interval = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const base = latestSecondsRef.current ?? 0;
+      const rawNext = Math.floor(base + 1);
+      const nextSec =
+        playbackDurationSeconds > 0 ? Math.min(rawNext, playbackDurationSeconds) : rawNext;
+      latestSecondsRef.current = nextSec;
+      setDisplaySeconds(nextSec);
+      ticks += 1;
+      if (ticks % 5 === 0) {
+        persistMarkerRef.current(nextSec, false);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [
+    markerLoaded,
+    hasPlayerTelemetry,
+    embedUrl,
+    playlistUrl,
+    hlsFailed,
+    party.room,
+    isLocalPlaying,
+    isPausedByRemote,
+    isEnded,
+    fallbackTimerRunning,
+    playbackDurationSeconds,
+  ]);
+
+  // Keep guest fallback clock aligned to host SYNC_TICK without reloading the iframe
+  useEffect(() => {
+    if (!party.room || party.isHost || hasPlayerTelemetry) return;
+    const roomTime = party.room.state?.time;
+    if (typeof roomTime !== "number" || !Number.isFinite(roomTime) || roomTime < 0) return;
+    if (Math.abs((latestSecondsRef.current ?? 0) - roomTime) > 3) {
+      latestSecondsRef.current = roomTime;
+      setDisplaySeconds(Math.floor(roomTime));
+    }
+  }, [party.room, party.isHost, hasPlayerTelemetry]);
+
+  const applyManualSeek = useCallback(
+    (targetSec: number) => {
+      const clamped = Math.max(0, Math.floor(targetSec));
+      const finalSec =
+        playbackDurationSeconds > 0 ? Math.min(clamped, playbackDurationSeconds) : clamped;
+      latestSecondsRef.current = finalSec;
+      setDisplaySeconds(finalSec);
+      persistMarkerRef.current(finalSec, true);
+      if (party.room) {
+        setIsEnded(false);
+        isEndedRef.current = false;
+        party.sendSeek(finalSec);
+        if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", finalSec);
+        } else if (!isPausedByRemoteRef.current) {
+          lastReloadMetaRef.current = null;
+          reloadPlayer(finalSec, !isRoomPausedRef.current, undefined, false);
+        }
+      } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", finalSec);
+      } else {
+        lastReloadMetaRef.current = null;
+        reloadPlayer(finalSec, fallbackTimerRunning || undefined, undefined, false);
+      }
+    },
+    [playbackDurationSeconds, party, reloadPlayer, fallbackTimerRunning],
+  );
+
+  const handleManualTogglePlay = useCallback(() => {
+    const cur = Math.max(0, Math.floor(latestSecondsRef.current ?? displaySeconds ?? 0));
+    if (party.room) {
+      if (isPausedByRemoteRef.current || !isLocalPlayingRef.current) {
+        isRoomPausedRef.current = false;
+        setIsPausedByRemote(false);
+        isPausedByRemoteRef.current = false;
+        setIsLocalPlaying(true);
+        isLocalPlayingRef.current = true;
+        setIsEnded(false);
+        isEndedRef.current = false;
+        lastReloadMetaRef.current = null;
+        party.isRemoteSyncingRef.current = false;
+        party.sendPlay(cur);
+        if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+        } else {
+          reloadPlayer(cur, true, undefined, false);
+        }
+      } else {
+        isRoomPausedRef.current = true;
+        setIsPausedByRemote(true);
+        isPausedByRemoteRef.current = true;
+        setIsLocalPlaying(false);
+        isLocalPlayingRef.current = false;
+        persistMarkerRef.current(cur, true);
+        party.sendPause(cur);
+        if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+        }
+      }
+    } else {
+      setFallbackTimerRunning((prev) => {
+        if (prev) {
+          persistMarkerRef.current(cur, true);
+        }
+        return !prev;
+      });
+    }
+  }, [displaySeconds, party, reloadPlayer]);
+
+  const handleManualSeekSubmit = useCallback(
+    (ev: React.FormEvent<HTMLFormElement>) => {
+      ev.preventDefault();
+      const parsed = parsePlaybackTime(seekInput);
+      if (parsed === null) return;
+      applyManualSeek(parsed);
+      setSeekInput("");
+    },
+    [seekInput, applyManualSeek],
+  );
+
+  // Listen for player events (play, pause, seek, ended, timeupdate) from embed players (BingeAPI, Vixsrc)
   useEffect(() => {
     if (!markerLoaded) return;
 
@@ -1349,7 +1806,13 @@ function WatchPage() {
           if (lower.startsWith("time:")) {
             const parsed = parseFloat(lower.slice(5));
             return Number.isFinite(parsed) && parsed >= 0
-              ? { eventName: "timeupdate", seconds: parsed, totalDuration: null, pauseReason: "", oldState: "" }
+              ? {
+                  eventName: "timeupdate",
+                  seconds: parsed,
+                  totalDuration: null,
+                  pauseReason: "",
+                  oldState: "",
+                }
               : null;
           }
           if (
@@ -1364,13 +1827,79 @@ function WatchPage() {
             lower === "finish" ||
             lower === "complete"
           ) {
-            return { eventName: lower, seconds: null, totalDuration: null, pauseReason: "", oldState: "" };
+            return {
+              eventName: lower,
+              seconds: null,
+              totalDuration: null,
+              pauseReason: "",
+              oldState: "",
+            };
           }
           return null;
         }
       }
 
       if (!data || typeof data !== "object") return null;
+      const rawRecord = data as Record<string, unknown>;
+
+      // Handle BingeAPI official bidirectional player events (`source: "bingeapi_player"`)
+      if (rawRecord["source"] === "bingeapi_player" && typeof rawRecord["event"] === "string") {
+        const ev = rawRecord["event"].toLowerCase();
+        const info = rawRecord["info"];
+        if (ev === "duration") {
+          return {
+            eventName: "duration",
+            seconds: null,
+            totalDuration: toValidSeconds(info),
+            pauseReason: "",
+            oldState: "",
+          };
+        }
+        if (ev === "time") {
+          const sec = toValidSeconds(info);
+          return sec !== null
+            ? {
+                eventName: "timeupdate",
+                seconds: sec,
+                totalDuration: null,
+                pauseReason: "",
+                oldState: "",
+              }
+            : null;
+        }
+        if (ev === "seek") {
+          return {
+            eventName: "seeked",
+            seconds: toValidSeconds(info),
+            totalDuration: null,
+            pauseReason: "",
+            oldState: "",
+          };
+        }
+        if (ev === "play" || ev === "pause" || ev === "ended") {
+          return {
+            eventName: ev,
+            seconds: null,
+            totalDuration: null,
+            pauseReason: "",
+            oldState: "",
+          };
+        }
+        if (ev === "serverchange") {
+          if (typeof info === "string" && info.trim()) {
+            setBingeServerName(info.trim());
+          }
+          return {
+            eventName: "serverchange",
+            seconds: null,
+            totalDuration: null,
+            pauseReason: "",
+            oldState: "",
+          };
+        }
+        return null;
+      }
+
       const record = data as PlayerMessagePayload;
 
       let eventName = "";
@@ -1380,7 +1909,10 @@ function WatchPage() {
       if (typeof record.event === "object" && record.event !== null) {
         const evObj = record.event;
         if (typeof evObj.event === "string") eventName = evObj.event.toLowerCase();
-        seconds = toValidSeconds(evObj.position) ?? toValidSeconds(evObj.currentTime) ?? toValidSeconds(evObj.offset);
+        seconds =
+          toValidSeconds(evObj.position) ??
+          toValidSeconds(evObj.currentTime) ??
+          toValidSeconds(evObj.offset);
         totalDuration = toValidSeconds(evObj.duration);
       } else if (typeof record.event === "string") {
         eventName = record.event.toLowerCase();
@@ -1392,7 +1924,10 @@ function WatchPage() {
           eventName = dataObj.event.toLowerCase();
         }
         if (seconds === null) {
-          seconds = toValidSeconds(dataObj.position) ?? toValidSeconds(dataObj.currentTime) ?? toValidSeconds(dataObj.offset);
+          seconds =
+            toValidSeconds(dataObj.position) ??
+            toValidSeconds(dataObj.currentTime) ??
+            toValidSeconds(dataObj.offset);
         }
         if (totalDuration === null) {
           totalDuration = toValidSeconds(dataObj.duration);
@@ -1410,7 +1945,7 @@ function WatchPage() {
           ? (evAny["data"] as Record<string, unknown>)
           : dataAny && typeof dataAny["data"] === "object" && dataAny["data"] !== null
             ? (dataAny["data"] as Record<string, unknown>)
-            : dataAny ?? evAny ?? null;
+            : (dataAny ?? evAny ?? null);
 
       const pauseReason =
         nestedMeta && typeof nestedMeta["pauseReason"] === "string"
@@ -1423,8 +1958,12 @@ function WatchPage() {
 
       if (seconds === null) {
         const candidates = [
-          evAny && typeof evAny["data"] === "object" ? (evAny["data"] as Record<string, unknown>) : null,
-          dataAny && typeof dataAny["data"] === "object" ? (dataAny["data"] as Record<string, unknown>) : null,
+          evAny && typeof evAny["data"] === "object"
+            ? (evAny["data"] as Record<string, unknown>)
+            : null,
+          dataAny && typeof dataAny["data"] === "object"
+            ? (dataAny["data"] as Record<string, unknown>)
+            : null,
           evAny,
           dataAny,
           record,
@@ -1484,9 +2023,93 @@ function WatchPage() {
         return;
       }
 
+      // Ignore BingeAPI messages from unexpected origins
+      if (
+        typeof raw === "object" &&
+        (raw as Record<string, unknown>)["source"] === "bingeapi_player" &&
+        activeEmbedUrlRef.current
+      ) {
+        try {
+          if (new URL(activeEmbedUrlRef.current).origin !== event.origin) {
+            return;
+          }
+        } catch {
+          return;
+        }
+      }
+
       const parsed = parsePlayerMessage(raw);
       if (!parsed) return;
       const { eventName, seconds, totalDuration, pauseReason, oldState } = parsed;
+
+      const isBingeMsg =
+        typeof raw === "object" && (raw as Record<string, unknown>)["source"] === "bingeapi_player";
+      if (isBingeMsg) {
+        bingeReadyRef.current = true;
+        if (!hasTelemetryRef.current) {
+          hasTelemetryRef.current = true;
+          setHasPlayerTelemetry(true);
+          setFallbackTimerRunning(false);
+        }
+        // Apply pending resume / room-join seek & autoplay once BingeAPI is ready
+        const pending = pendingBingeSeekRef.current;
+        if (
+          pending &&
+          (eventName === "duration" || eventName === "play" || eventName === "timeupdate")
+        ) {
+          pendingBingeSeekRef.current = null;
+          lastRemoteReloadRef.current = Date.now();
+          if (pending.time > 0) {
+            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", pending.time);
+          }
+          if (pending.autoplay === true) {
+            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+          } else if (pending.autoplay === false) {
+            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+          }
+          if (eventName === "duration") {
+            if (totalDuration !== null && totalDuration > 0) {
+              lastKnownDurationRef.current = totalDuration;
+            }
+            return;
+          }
+        }
+        if (eventName === "duration") {
+          if (totalDuration !== null && totalDuration > 0) {
+            lastKnownDurationRef.current = totalDuration;
+          }
+          return;
+        }
+        if (eventName === "serverchange") {
+          return;
+        }
+      }
+
+      const isPlaybackSignal =
+        seconds !== null ||
+        eventName === "play" ||
+        eventName === "playing" ||
+        eventName === "start" ||
+        eventName === "pause" ||
+        eventName === "seek" ||
+        eventName === "seeked" ||
+        eventName === "seeking" ||
+        eventName === "timeupdate" ||
+        eventName === "time" ||
+        eventName === "ended" ||
+        eventName === "complete" ||
+        eventName === "finish";
+
+      if (isPlaybackSignal) {
+        if (!hasTelemetryRef.current) {
+          hasTelemetryRef.current = true;
+          setHasPlayerTelemetry(true);
+          setFallbackTimerRunning(false);
+        }
+        if (seconds !== null) {
+          setDisplaySeconds(Math.floor(seconds));
+        }
+      }
 
       if (totalDuration !== null && totalDuration > 0) {
         lastKnownDurationRef.current = totalDuration;
@@ -1673,9 +2296,7 @@ function WatchPage() {
       // 3. Pause events
       if (eventName === "pause") {
         const curSec = seconds ?? latestSecondsRef.current ?? 0;
-        const isNearEnd =
-          isEndedRef.current ||
-          (knownDur > 0 && curSec >= knownDur - 3);
+        const isNearEnd = isEndedRef.current || (knownDur > 0 && curSec >= knownDur - 3);
 
         if (isNearEnd) {
           setIsEnded(true);
@@ -1773,12 +2394,17 @@ function WatchPage() {
         }
 
         if (!startup.hasStartedPlaying) {
-          if (Date.now() - startup.mountedAt < 1800 && startup.targetTime > 3 && Math.abs(seconds - startup.targetTime) > 10) {
+          if (
+            Date.now() - startup.mountedAt < 1800 &&
+            startup.targetTime > 3 &&
+            Math.abs(seconds - startup.targetTime) > 10
+          ) {
             return;
           }
           if (
             Date.now() - lastRemoteReloadRef.current >= REMOTE_SUPPRESS_MS &&
-            (!startup.expectedAutoplay || (seconds > 0 && Math.abs(seconds - startup.targetTime) <= 10))
+            (!startup.expectedAutoplay ||
+              (seconds > 0 && Math.abs(seconds - startup.targetTime) <= 10))
           ) {
             startup.hasStartedPlaying = true;
             startup.playingSince = Date.now();
@@ -1797,8 +2423,7 @@ function WatchPage() {
 
         const p = partyRef.current;
         const hasPendingSeekEvent =
-          pendingSeekEventAtRef.current > 0 &&
-          Date.now() - pendingSeekEventAtRef.current < 2500;
+          pendingSeekEventAtRef.current > 0 && Date.now() - pendingSeekEventAtRef.current < 2500;
         const jumpedBackward = prevSec !== null && prevSec > 0 && seconds < prevSec - 2.0;
         const jumpedForward = prevSec !== null && seconds > prevSec + 3.5;
         const isNearStartupTarget =
@@ -1811,7 +2436,10 @@ function WatchPage() {
           startup.hasStartedPlaying &&
           !isNearStartupTarget &&
           !p.isRemoteSyncingRef.current &&
-          !(remoteActionRef.current.type === "seek" && Date.now() - remoteActionRef.current.ts < REMOTE_SUPPRESS_MS) &&
+          !(
+            remoteActionRef.current.type === "seek" &&
+            Date.now() - remoteActionRef.current.ts < REMOTE_SUPPRESS_MS
+          ) &&
           (hasPendingSeekEvent || jumpedBackward || jumpedForward)
         ) {
           pendingSeekEventAtRef.current = 0;
@@ -1846,6 +2474,7 @@ function WatchPage() {
           <Link
             to="/title/$id"
             params={{ id }}
+            search={safeFrom ? { from: safeFrom } : {}}
             className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             <ArrowLeft className="size-3.5" />
@@ -1862,6 +2491,32 @@ function WatchPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {enabledProviders.length > 1 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5 text-xs font-medium"
+                  title={t("watch_selectServer")}
+                >
+                  <Server className="size-3.5" />
+                  <span>
+                    {t("watch_serverLabel")}: {activeProviderConfig?.label ?? selectedProvider}
+                  </span>
+                  <ChevronDown className="size-3 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {enabledProviders.map((prov) => (
+                  <DropdownMenuItem key={prov.id} onClick={() => handleProviderChange(prov.id)}>
+                    {prov.label} {selectedProvider === prov.id && "✓"}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1978,9 +2633,9 @@ function WatchPage() {
             }}
             initialSeconds={
               party.room
-                ? (isRoomMatchingMedia && party.room.state?.time && party.room.state.time > 0
-                    ? party.room.state.time
-                    : undefined)
+                ? isRoomMatchingMedia && party.room.state?.time && party.room.state.time > 0
+                  ? party.room.state.time
+                  : undefined
                 : (marker ?? undefined)
             }
           />
@@ -1994,7 +2649,9 @@ function WatchPage() {
           {showFallbackNotice ? (
             <p className="text-xs text-muted-foreground">{t("watch_unavailable")}</p>
           ) : null}
-          {adBlockPrompt.shouldShow ? <AdBlockPrompt browser={adBlockPrompt.info.browser} /> : null}
+          {selectedProvider === "vixsrc" && adBlockPrompt.shouldShow ? (
+            <AdBlockPrompt browser={adBlockPrompt.info.browser} />
+          ) : null}
           <div
             ref={playerContainerRef}
             onMouseMove={handleUserActivity}
@@ -2009,7 +2666,10 @@ function WatchPage() {
                   : "aspect-video rounded-xl border border-border"
             }`}
           >
-            {(!party.room || (!isPausedByRemote && !isEnded)) && (
+            {(!party.room ||
+              (!isEnded &&
+                (!isPausedByRemote ||
+                  (selectedProvider === "bingeapi" && hasPlayerTelemetry)))) && (
               <iframe
                 key={vixsrcIframeKey}
                 ref={iframeRef}
@@ -2017,6 +2677,7 @@ function WatchPage() {
                 title={`${title.name} player`}
                 className="size-full"
                 allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                allowFullScreen
                 referrerPolicy="origin"
               />
             )}
@@ -2053,131 +2714,262 @@ function WatchPage() {
               {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
             </button>
 
-            {party.room && (isPausedByRemote || isEnded) && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm transition-all">
-                {title.backdropUrl ? (
-                  <img
-                    src={title.backdropUrl}
-                    alt=""
-                    className="absolute inset-0 size-full object-cover opacity-20 filter blur-sm pointer-events-none select-none"
-                  />
-                ) : null}
-                <div className="relative z-10 flex flex-col items-center gap-3 rounded-xl border border-border/80 bg-card/95 p-6 text-center shadow-2xl max-w-sm mx-4">
-                  {isEnded ? (
-                    <>
-                      <div className="rounded-full bg-emerald-500/10 p-3 text-emerald-400">
-                        <CheckCircle2 className="size-6" />
-                      </div>
-                      <div className="space-y-1">
-                        <h3 className="text-base font-semibold text-foreground">
-                          {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">
-                          {nextEpisode
-                            ? t("watch_nextEpisodePrompt", { episode: nextEpisode.episodeNumber })
-                            : t("watch_completedPrompt")}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
-                        {nextEpisode && (
+            {party.room &&
+              (isEnded ||
+                (isPausedByRemote && !(selectedProvider === "bingeapi" && hasPlayerTelemetry))) && (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm transition-all">
+                  {title.backdropUrl ? (
+                    <img
+                      src={title.backdropUrl}
+                      alt=""
+                      className="absolute inset-0 size-full object-cover opacity-20 filter blur-sm pointer-events-none select-none"
+                    />
+                  ) : null}
+                  <div className="relative z-10 flex flex-col items-center gap-3 rounded-xl border border-border/80 bg-card/95 p-6 text-center shadow-2xl max-w-sm mx-4">
+                    {isEnded ? (
+                      <>
+                        <div className="rounded-full bg-emerald-500/10 p-3 text-emerald-400">
+                          <CheckCircle2 className="size-6" />
+                        </div>
+                        <div className="space-y-1">
+                          <h3 className="text-base font-semibold text-foreground">
+                            {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
+                          </h3>
+                          <p className="text-xs text-muted-foreground">
+                            {nextEpisode
+                              ? t("watch_nextEpisodePrompt", { episode: nextEpisode.episodeNumber })
+                              : t("watch_completedPrompt")}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                          {nextEpisode && (
+                            <Button
+                              size="sm"
+                              className="gap-2 font-medium"
+                              onClick={() => {
+                                setIsEnded(false);
+                                isEndedRef.current = false;
+                                setIsPausedByRemote(false);
+                                const code = (
+                                  party.room?.code ||
+                                  partyCode ||
+                                  searchPartyCode ||
+                                  ""
+                                )
+                                  .trim()
+                                  .toUpperCase();
+                                void navigate({
+                                  to: "/watch/$id",
+                                  params: { id: slug },
+                                  search: {
+                                    s: nextEpisode.seasonNumber,
+                                    e: nextEpisode.episodeNumber,
+                                    party: code || undefined,
+                                  },
+                                });
+                              }}
+                            >
+                              <Play className="size-4 fill-current" />
+                              {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="gap-1.5"
+                            onClick={() => {
+                              setIsEnded(false);
+                              isEndedRef.current = false;
+                              isRoomPausedRef.current = false;
+                              setIsPausedByRemote(false);
+                              isPausedByRemoteRef.current = false;
+                              setIsLocalPlaying(true);
+                              isLocalPlayingRef.current = true;
+                              latestSecondsRef.current = 0;
+                              lastReloadMetaRef.current = null;
+                              party.isRemoteSyncingRef.current = false;
+                              party.sendPlay(0);
+                              if (
+                                activeProviderRef.current === "bingeapi" &&
+                                bingeReadyRef.current
+                              ) {
+                                sendBingeCommand(
+                                  iframeRef.current,
+                                  activeEmbedUrlRef.current,
+                                  "seek",
+                                  0,
+                                );
+                                sendBingeCommand(
+                                  iframeRef.current,
+                                  activeEmbedUrlRef.current,
+                                  "play",
+                                );
+                              } else {
+                                reloadPlayer(0, true);
+                              }
+                            }}
+                          >
+                            <RotateCcw className="size-3.5" />
+                            {t("watch_restartBtn")}
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="rounded-full bg-primary/10 p-3 text-primary">
+                          <Pause className="size-6 animate-pulse" />
+                        </div>
+                        <div className="space-y-1">
+                          <h3 className="text-base font-semibold text-foreground">
+                            {t("watch_pausedTitle")}
+                          </h3>
+                          <p className="text-xs text-muted-foreground">{t("watch_pausedDesc")}</p>
+                        </div>
+                        <div className="flex items-center gap-2 mt-1">
                           <Button
                             size="sm"
                             className="gap-2 font-medium"
                             onClick={() => {
-                              setIsEnded(false);
-                              isEndedRef.current = false;
+                              const cur = latestSecondsRef.current ?? party.room?.state?.time ?? 0;
+                              isRoomPausedRef.current = false;
                               setIsPausedByRemote(false);
-                              const code = (party.room?.code || partyCode || searchPartyCode || "").trim().toUpperCase();
-                              void navigate({
-                                to: "/watch/$id",
-                                params: { id: slug },
-                                search: {
-                                  s: nextEpisode.seasonNumber,
-                                  e: nextEpisode.episodeNumber,
-                                  party: code || undefined,
-                                },
-                              });
+                              isPausedByRemoteRef.current = false;
+                              setIsLocalPlaying(true);
+                              isLocalPlayingRef.current = true;
+                              lastReloadMetaRef.current = null;
+                              party.isRemoteSyncingRef.current = false;
+                              party.sendPlay(cur);
+                              if (!playlistUrl || hlsFailed) {
+                                reloadPlayer(cur, true);
+                              }
                             }}
                           >
                             <Play className="size-4 fill-current" />
-                            {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
+                            {t("watch_resumeTogether")}
                           </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="gap-1.5"
-                          onClick={() => {
-                            setIsEnded(false);
-                            isEndedRef.current = false;
-                            isRoomPausedRef.current = false;
-                            setIsPausedByRemote(false);
-                            isPausedByRemoteRef.current = false;
-                            setIsLocalPlaying(true);
-                            isLocalPlayingRef.current = true;
-                            latestSecondsRef.current = 0;
-                            lastReloadMetaRef.current = null;
-                            party.isRemoteSyncingRef.current = false;
-                            party.sendPlay(0);
-                            reloadVixsrc(0, true);
-                          }}
-                        >
-                          <RotateCcw className="size-3.5" />
-                          {t("watch_restartBtn")}
-                        </Button>
-                      </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="gap-1.5"
+                            onClick={toggleFullscreen}
+                            title={isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
+                          >
+                            {isFullscreen ? (
+                              <Minimize className="size-4" />
+                            ) : (
+                              <Maximize className="size-4" />
+                            )}
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+          </div>
+
+          {!hasPlayerTelemetry && (Boolean(party.room) || selectedProvider !== "vixsrc") ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-muted-foreground">
+                  {party.room ? t("watch_manualPartySync") : t("watch_manualResumeMode")}
+                </span>
+                <span className="rounded bg-muted px-2 py-0.5 font-mono text-foreground">
+                  {formatPlaybackTime(displaySeconds)}
+                </span>
+                {!party.room && marker && marker > 0 && !fallbackTimerRunning ? (
+                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                    {t("watch_resumeAtHint", { time: formatPlaybackTime(marker) })}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleManualTogglePlay}
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  {(party.room ? isLocalPlaying && !isPausedByRemote : fallbackTimerRunning) ? (
+                    <>
+                      <Pause className="size-3" />
+                      <span>{party.room ? t("watch_pauseParty") : t("watch_pauseTimer")}</span>
                     </>
                   ) : (
                     <>
-                      <div className="rounded-full bg-primary/10 p-3 text-primary">
-                        <Pause className="size-6 animate-pulse" />
-                      </div>
-                      <div className="space-y-1">
-                        <h3 className="text-base font-semibold text-foreground">
-                          {t("watch_pausedTitle")}
-                        </h3>
-                        <p className="text-xs text-muted-foreground">
-                          {t("watch_pausedDesc")}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 mt-1">
-                        <Button
-                          size="sm"
-                          className="gap-2 font-medium"
-                          onClick={() => {
-                            const cur = latestSecondsRef.current ?? party.room?.state?.time ?? 0;
-                            isRoomPausedRef.current = false;
-                            setIsPausedByRemote(false);
-                            isPausedByRemoteRef.current = false;
-                            setIsLocalPlaying(true);
-                            isLocalPlayingRef.current = true;
-                            lastReloadMetaRef.current = null;
-                            party.isRemoteSyncingRef.current = false;
-                            party.sendPlay(cur);
-                            if (!playlistUrl || hlsFailed) {
-                              reloadVixsrc(cur, true);
-                            }
-                          }}
-                        >
-                          <Play className="size-4 fill-current" />
-                          {t("watch_resumeTogether")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="gap-1.5"
-                          onClick={toggleFullscreen}
-                          title={isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
-                        >
-                          {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
-                        </Button>
-                      </div>
+                      <Play className="size-3" />
+                      <span>{party.room ? t("watch_playParty") : t("watch_startTimer")}</span>
                     </>
                   )}
-                </div>
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => applyManualSeek((latestSecondsRef.current ?? displaySeconds) - 15)}
+                  className="h-7 gap-1 px-2 text-xs"
+                  title="-15s"
+                >
+                  <SkipBack className="size-3" />
+                  <span>-15s</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => applyManualSeek((latestSecondsRef.current ?? displaySeconds) + 15)}
+                  className="h-7 gap-1 px-2 text-xs"
+                  title="+15s"
+                >
+                  <SkipForward className="size-3" />
+                  <span>+15s</span>
+                </Button>
+
+                <form onSubmit={handleManualSeekSubmit} className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={seekInput}
+                    onChange={(ev) => setSeekInput(ev.target.value)}
+                    placeholder={t("watch_timePlaceholder")}
+                    className="h-7 w-16 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    aria-label={t("watch_timePlaceholder")}
+                  />
+                  <Button type="submit" size="sm" variant="secondary" className="h-7 px-2 text-xs">
+                    {party.room ? t("watch_syncTime") : t("watch_setTime")}
+                  </Button>
+                </form>
+
+                {!party.room && displaySeconds > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setFallbackTimerRunning(false);
+                      latestSecondsRef.current = 0;
+                      setDisplaySeconds(0);
+                      saveCompletedMarkerToStorage();
+                    }}
+                    className="h-7 px-2 text-xs text-muted-foreground"
+                    title={t("watch_resetTime")}
+                  >
+                    <RotateCcw className="size-3" />
+                  </Button>
+                ) : null}
               </div>
-            )}
-          </div>
+            </div>
+          ) : hasPlayerTelemetry && selectedProvider !== "vixsrc" ? (
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-500">
+              <CheckCircle2 className="size-3" />
+              <span>
+                {t("watch_autoSyncActive")}
+                {bingeServerName ? ` · ${bingeServerName}` : ""}
+              </span>
+            </p>
+          ) : null}
         </div>
       ) : (
         <div className="rounded-xl border border-border bg-card p-10 text-center">
@@ -2196,7 +2988,12 @@ function WatchPage() {
                 key={sn.number}
                 to="/watch/$id"
                 params={{ id }}
-                search={{ s: sn.number, e: undefined, party: partyCode ?? undefined }}
+                search={{
+                  s: sn.number,
+                  e: undefined,
+                  party: partyCode ?? undefined,
+                  ...(safeFrom ? { from: safeFrom } : {}),
+                }}
                 className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
                   sn.number === activeSeason.number
                     ? "border-primary bg-primary text-primary-foreground"
@@ -2213,7 +3010,12 @@ function WatchPage() {
                 key={ep.id}
                 to="/watch/$id"
                 params={{ id }}
-                search={{ s: activeSeason.number, e: ep.number, party: partyCode ?? undefined }}
+                search={{
+                  s: activeSeason.number,
+                  e: ep.number,
+                  party: partyCode ?? undefined,
+                  ...(safeFrom ? { from: safeFrom } : {}),
+                }}
                 className={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${
                   ep.number === activeEpisode?.number
                     ? "border-primary bg-primary/10"

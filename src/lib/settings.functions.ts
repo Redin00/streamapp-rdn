@@ -5,29 +5,56 @@ import { messageFor, serviceFetch } from "./service";
 
 export type DomainSettings = {
   vixsrcDomain: string;
+  bingeapiDomain: string;
 };
+
+function isValidPublicHostname(value: string): boolean {
+  if (/[\s/:@?#[\]]/.test(value)) return false;
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      value,
+    ) ||
+    /^\d+(?:\.\d+){3}$/.test(value)
+  ) {
+    return false;
+  }
+  return (
+    !value.endsWith(".local") &&
+    !value.endsWith(".internal") &&
+    !value.endsWith(".localhost") &&
+    value !== "localhost"
+  );
+}
 
 const domain = z
   .string()
   .trim()
   .min(1, "Domain is required")
   .max(253)
-  .transform((value) => value.replace(/^https?:\/\//i, "").replace(/\/$/, "").toLowerCase())
-  .refine((value) => !/[\s/:@?#[\]]/.test(value), "Enter a valid hostname without a port or path")
-  .refine(
-    (value) =>
-      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
-        value,
-      ) && !/^\d+(?:\.\d+){3}$/.test(value),
-    "Enter a valid public domain name (IP addresses and local hosts are not allowed)",
+  .transform((value) =>
+    value
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/$/, "")
+      .toLowerCase(),
   )
   .refine(
-    (value) =>
-      !value.endsWith(".local") &&
-      !value.endsWith(".internal") &&
-      !value.endsWith(".localhost") &&
-      value !== "localhost",
-    "Local or internal domains are not allowed",
+    isValidPublicHostname,
+    "Enter a valid public domain name (IP addresses and local hosts are not allowed)",
+  );
+
+const optionalDomain = z
+  .string()
+  .trim()
+  .max(253)
+  .transform((value) =>
+    value
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/$/, "")
+      .toLowerCase(),
+  )
+  .refine(
+    (value) => value === "" || isValidPublicHostname(value),
+    "Enter a valid public domain name or leave empty to disable",
   );
 
 export const getDomainSettings = createServerFn({ method: "GET" }).handler(
@@ -35,7 +62,14 @@ export const getDomainSettings = createServerFn({ method: "GET" }).handler(
 );
 
 export const updateDomainSettings = createServerFn({ method: "POST" })
-  .validator((data) => z.object({ vixsrcDomain: domain }).parse(data))
+  .validator((data) =>
+    z
+      .object({
+        vixsrcDomain: domain,
+        bingeapiDomain: optionalDomain.optional(),
+      })
+      .parse(data),
+  )
   .handler(async ({ data }): Promise<{ ok: boolean; message?: string }> => {
     try {
       await serviceFetch<DomainSettings>("/settings/domains", {

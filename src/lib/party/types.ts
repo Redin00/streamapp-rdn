@@ -1,3 +1,5 @@
+import type { PlayerProviderId } from "../streaming/types";
+
 export interface PartyMedia {
   slug: string;
   tmdbId?: number | null | undefined;
@@ -6,6 +8,7 @@ export interface PartyMedia {
   episode?: number | null | undefined;
   titleName?: string | undefined;
   lang?: string | null | undefined;
+  provider?: PlayerProviderId | null | undefined;
 }
 
 export interface PartyMember {
@@ -53,7 +56,14 @@ export type PartyEvent =
   | { type: "PAUSE"; time: number; senderId: number; senderName: string; timestamp?: number }
   | { type: "SEEK"; time: number; senderId: number; senderName: string; timestamp?: number }
   | { type: "SYNC_TICK"; time: number; isPlaying: boolean; timestamp: number }
-  | { type: "CHANGE_MEDIA"; media: PartyMedia; time: number; senderId: number; senderName: string; timestamp?: number }
+  | {
+      type: "CHANGE_MEDIA";
+      media: PartyMedia;
+      time: number;
+      senderId: number;
+      senderName: string;
+      timestamp?: number;
+    }
   | {
       type: "CHAT";
       id?: string;
@@ -89,4 +99,3 @@ export interface PartyGuestMetadata {
   guestColor?: string | undefined;
   guestAvatar?: string | null | undefined;
 }
-

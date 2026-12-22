@@ -144,6 +144,16 @@ class TestSSRFProtection:
             )
             assert res.status_code == 422
 
+    def test_admin_settings_optional_provider_domains_reject_ssrf(self):
+        _, admin_token = _ensure_test_user("SecAdmin", role="admin")
+        for bad_domain in ["127.0.0.1", "localhost", "10.0.0.5", "evil.internal"]:
+            res = client.put(
+                "/settings/domains",
+                json={"vixsrcDomain": "vixsrc.to", "bingeapiDomain": bad_domain},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            assert res.status_code == 422
+
 
 class TestXSSAndInputSanitization:
     """Verify XSS and injection payloads are rejected or stripped across accounts, library, and Watch Party."""

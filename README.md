@@ -7,7 +7,7 @@ Web dashboard for browsing movies and series — catalogue, ratings, seasons, ep
 ## Architecture
 
 - **Metadata**: [TMDB](https://www.themoviedb.org/) (titles, Italian descriptions, HD posters/backdrops, cast, trailers, seasons/episodes).
-- **Streaming**: [Vixsrc](https://vixsrc.to/) (Italian catalogue availability and direct HLS master playlists via `hls.js`, with iframe fallback).
+- **Streaming**: [Vixsrc](https://vixsrc.to/) (default for Italian; direct HLS via `hls.js` + iframe fallback) and **BingeAPI** (default for English; bidirectional `postMessage` sync), both selectable in the player and configurable from `/admin` or `.env`.
 - **Features**: Multi-user profiles, watchlist & watch history (SQLite), `/admin` panel, and real-time Watch Together rooms.
 
 ## Quick Start

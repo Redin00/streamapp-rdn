@@ -39,11 +39,21 @@ export interface TitleDetail extends TitleSummary {
   seasons: Season[];
 }
 
-/** Response of GET /player — the embed host used to build playback URLs. */
+export type PlayerProviderId = "vixsrc" | "bingeapi";
+
+export interface PlayerProviderConfig {
+  id: PlayerProviderId;
+  label: string;
+  domain: string;
+  enabled: boolean;
+}
+
+/** Response of GET /player — the embed hosts used to build playback URLs. */
 export interface PlayerConfig {
   provider: string;
   domain: string;
   enabled: boolean;
+  providers?: PlayerProviderConfig[] | undefined;
 }
 
 /**

@@ -7,7 +7,7 @@ Dashboard web per cercare film e serie, consultare catalogo, valutazioni, stagio
 ## Architettura
 
 - **Metadati**: [TMDB](https://www.themoviedb.org/) (titoli, trame in italiano, poster/sfondi HD, cast, trailer, stagioni ed episodi).
-- **Streaming**: [Vixsrc](https://vixsrc.to/) (catalogo disponibile in italiano e playlist HLS dirette via `hls.js`, con fallback iframe).
+- **Streaming**: [Vixsrc](https://vixsrc.to/) (default per l'italiano; HLS diretto via `hls.js` + fallback iframe) e **BingeAPI** (default per l'inglese; sync `postMessage` bidirezionale), entrambi selezionabili dal player e configurabili da `/admin` o `.env`.
 - **Funzionalità**: Profili multipli, libreria preferiti e cronologia (SQLite), pannello `/admin` e stanze Watch Together in tempo reale.
 
 ## Avvio Rapido

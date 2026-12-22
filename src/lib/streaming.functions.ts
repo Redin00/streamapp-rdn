@@ -116,8 +116,22 @@ export const getPlayerConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<PlayerConfig> => {
     const live = await upstream<PlayerConfig>("/player");
     if (live) return live;
-    const domain = process.env["SC_VIXSRC_DOMAIN"] || "vixsrc.to";
-    return { provider: "vixsrc", domain, enabled: Boolean(domain) };
+    const vixsrcDomain = (process.env["SC_VIXSRC_DOMAIN"] ?? "vixsrc.to").trim();
+    const bingeapiDomain = (process.env["SC_BINGEAPI_DOMAIN"] ?? "bingeapi.st").trim();
+    return {
+      provider: "vixsrc",
+      domain: vixsrcDomain,
+      enabled: Boolean(vixsrcDomain),
+      providers: [
+        {
+          id: "bingeapi",
+          label: "BingeAPI",
+          domain: bingeapiDomain,
+          enabled: Boolean(bingeapiDomain),
+        },
+        { id: "vixsrc", label: "Vixsrc", domain: vixsrcDomain, enabled: Boolean(vixsrcDomain) },
+      ],
+    };
   },
 );
 

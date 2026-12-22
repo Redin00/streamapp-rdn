@@ -1,7 +1,8 @@
-import { Link, createFileRoute, notFound } from "@tanstack/react-router";
+import { Link, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { queryOptions, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Check, Clock, Play, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Clock, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
 import { useTranslation } from "@/lib/i18n-hook";
 
 import { historyQuery, libraryQuery } from "@/lib/auth/queries";
@@ -12,7 +13,12 @@ import {
   formatWatchPosition,
 } from "@/lib/library.functions";
 import { ScrollableRow } from "@/components/ScrollableRow";
+import { sanitizeBackTarget } from "@/lib/navigation";
 import { getTitle } from "@/lib/streaming.functions";
+
+const titleSearchSchema = z.object({
+  from: z.string().max(500).optional(),
+});
 
 const titleQuery = (id: string) =>
   queryOptions({
@@ -21,6 +27,12 @@ const titleQuery = (id: string) =>
   });
 
 export const Route = createFileRoute("/_auth/title/$id")({
+  validateSearch: (search: Record<string, unknown>) => {
+    const parsed = titleSearchSchema.safeParse(search);
+    if (!parsed.success) return {};
+    const from = sanitizeBackTarget(parsed.data.from);
+    return from ? { from } : {};
+  },
   loader: async ({ context, params }) => {
     const [title] = await Promise.all([
       context.queryClient.ensureQueryData(titleQuery(params.id)),
@@ -54,6 +66,10 @@ export const Route = createFileRoute("/_auth/title/$id")({
 
 function TitlePage() {
   const { id } = Route.useParams();
+  const { from } = Route.useSearch();
+  const safeFrom = sanitizeBackTarget(from);
+  const router = useRouter();
+  const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
   const { data } = useSuspenseQuery(titleQuery(id));
   const { data: library } = useSuspenseQuery(libraryQuery);
@@ -120,7 +136,22 @@ function TitlePage() {
   const current = data.seasons.find((s) => s.number === season);
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-6">
+      <button
+        type="button"
+        onClick={() => {
+          if (safeFrom) {
+            void router.navigate({ href: safeFrom });
+          } else {
+            void navigate({ to: "/browse" });
+          }
+        }}
+        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" />
+        <span>{t("nav_back")}</span>
+      </button>
+
       <section className="relative overflow-hidden rounded-2xl border border-border">
         <img
           src={data.backdropUrl}
@@ -161,6 +192,7 @@ function TitlePage() {
               <Link
                 to="/watch/$id"
                 params={{ id }}
+                search={safeFrom ? { from: safeFrom } : {}}
                 className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
               >
                 <Play className="size-4 fill-current" />
@@ -210,11 +242,12 @@ function TitlePage() {
                   <Link
                     to="/watch/$id"
                     params={{ id }}
-                    search={
-                      entry.season > 0 || entry.episode > 0
+                    search={{
+                      ...(entry.season > 0 || entry.episode > 0
                         ? { s: entry.season, e: entry.episode }
-                        : {}
-                    }
+                        : {}),
+                      ...(safeFrom ? { from: safeFrom } : {}),
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
                   >
                     <Play className="size-3 fill-current" />
@@ -290,7 +323,11 @@ function TitlePage() {
                 <Link
                   to="/watch/$id"
                   params={{ id }}
-                  search={{ s: season, e: ep.number }}
+                  search={{
+                    s: season,
+                    e: ep.number,
+                    ...(safeFrom ? { from: safeFrom } : {}),
+                  }}
                   className="group flex gap-4 p-4 hover:bg-muted/50"
                 >
                   <span className="w-8 shrink-0 font-display text-lg text-muted-foreground">

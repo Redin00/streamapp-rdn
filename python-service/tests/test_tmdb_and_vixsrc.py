@@ -241,6 +241,46 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         self.assertEqual(res["totalPages"], 0)
         self.assertEqual(res["totalResults"], 0)
 
+    def test_player_endpoint_returns_multi_providers(self):
+        res = main.player()
+        self.assertIn("provider", res)
+        self.assertIn("domain", res)
+        self.assertIn("enabled", res)
+        self.assertIn("providers", res)
+        ids = [p["id"] for p in res["providers"]]
+        self.assertEqual(ids, ["bingeapi", "vixsrc"])
+
+    @patch("main.verify_hostname_not_private_ip", return_value=True)
+    def test_domain_settings_update_and_disable_optional_providers(self, _mock_dns):
+        orig_vixsrc = main.get_setting("vixsrc_domain", main.VIXSRC_DOMAIN)
+        orig_bingeapi = main.get_setting("bingeapi_domain", main.BINGEAPI_DOMAIN)
+        try:
+            body = main.DomainSettings(
+                vixsrcDomain="vixsrc.to",
+                bingeapiDomain="bingeapi.st",
+            )
+            updated = main.update_domain_settings(body, {"id": 1, "role": "admin"})
+            self.assertEqual(updated["bingeapiDomain"], "bingeapi.st")
+
+            disabled = main.DomainSettings(
+                vixsrcDomain="vixsrc.to",
+                bingeapiDomain="",
+            )
+            res = main.update_domain_settings(disabled, {"id": 1, "role": "admin"})
+            self.assertEqual(res["bingeapiDomain"], "")
+
+            player_cfg = main.player()
+            by_id = {p["id"]: p for p in player_cfg["providers"]}
+            self.assertTrue(by_id["vixsrc"]["enabled"])
+            self.assertFalse(by_id["bingeapi"]["enabled"])
+        finally:
+            main.set_setting("vixsrc_domain", orig_vixsrc)
+            main.set_setting("bingeapi_domain", orig_bingeapi)
+            main.configure_domains(
+                orig_vixsrc,
+                bingeapi_domain=orig_bingeapi,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
