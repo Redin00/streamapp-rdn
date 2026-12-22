@@ -8,9 +8,45 @@ import React, {
   useMemo,
 } from "react";
 
-import { type Locale, LANGUAGES, DEFAULT_LOCALE, IT, EN } from "./i18n";
+import {
+  type Locale,
+  LANGUAGES,
+  DEFAULT_LOCALE,
+  LOCALE_STORAGE_KEY,
+  IT,
+  EN,
+  detectBrowserLocale,
+  isLocale,
+} from "./i18n";
 
-const STORAGE_KEY = "streamapp-locale";
+const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+
+function writeLocaleCookie(locale: Locale) {
+  try {
+    if (typeof document !== "undefined") {
+      document.cookie = `${LOCALE_STORAGE_KEY}=${encodeURIComponent(locale)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
+    }
+  } catch {
+    // document.cookie unavailable
+  }
+}
+
+function readLocaleCookie(): Locale | null {
+  try {
+    if (typeof document === "undefined") return null;
+    const prefix = `${LOCALE_STORAGE_KEY}=`;
+    for (const part of document.cookie.split(";")) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        const value = decodeURIComponent(trimmed.slice(prefix.length));
+        return isLocale(value) ? value : null;
+      }
+    }
+  } catch {
+    // document.cookie unavailable
+  }
+  return null;
+}
 
 interface LocaleContextValue {
   locale: Locale;
@@ -42,8 +78,14 @@ export function useLocaleReady() {
   return ready;
 }
 
-export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
+export function LanguageProvider({
+  children,
+  initialLocale = DEFAULT_LOCALE,
+}: {
+  children: React.ReactNode;
+  initialLocale?: Locale;
+}) {
+  const [locale, setLocaleState] = useState<Locale>(initialLocale);
   const [ready, setReady] = useState(false);
   const mountedRef = useRef(false);
 
@@ -51,13 +93,18 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     mountedRef.current = true;
     try {
       if (typeof window !== "undefined") {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved && LANGUAGES.some((l) => l.code === saved)) {
-          setLocaleState(saved as Locale);
+        const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
+        if (isLocale(saved)) {
+          setLocaleState(saved);
+          writeLocaleCookie(saved);
+        } else if (!readLocaleCookie()) {
+          setLocaleState(detectBrowserLocale());
         }
       }
     } catch {
-      // localStorage unavailable
+      if (!readLocaleCookie()) {
+        setLocaleState(detectBrowserLocale());
+      }
     }
     setReady(true);
   }, []);
@@ -66,10 +113,11 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     if (!LANGUAGES.some((l) => l.code === newLocale)) return;
     setLocaleState(newLocale);
     try {
-      localStorage.setItem(STORAGE_KEY, newLocale);
+      localStorage.setItem(LOCALE_STORAGE_KEY, newLocale);
     } catch {
       // localStorage unavailable
     }
+    writeLocaleCookie(newLocale);
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
 import {
   Outlet,
   Link,
@@ -10,8 +10,17 @@ import {
 import { type ReactNode, useEffect } from "react";
 
 import appCss from "../styles.css?url";
+import { DEFAULT_LOCALE } from "../lib/i18n";
 import { useTranslation } from "../lib/i18n-hook";
 import { LanguageProvider } from "../lib/i18n-provider";
+import { getInitialLocale } from "../lib/locale.functions";
+
+const localeQuery = queryOptions({
+  queryKey: ["locale"],
+  queryFn: () => getInitialLocale(),
+  staleTime: Infinity,
+  gcTime: Infinity,
+});
 
 function NotFoundComponent() {
   const { t } = useTranslation();
@@ -78,6 +87,12 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  beforeLoad: async ({ context }) => {
+    const initialLocale = await context.queryClient
+      .ensureQueryData(localeQuery)
+      .catch(() => DEFAULT_LOCALE);
+    return { initialLocale };
+  },
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -121,13 +136,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  const ctx = Route.useRouteContext() as { initialLocale?: typeof DEFAULT_LOCALE } | undefined;
+  const initialLocale = ctx?.initialLocale ?? DEFAULT_LOCALE;
   return (
-    <html lang="en">
+    <html lang={initialLocale}>
       <head>
         <HeadContent />
       </head>
       <body>
-        <LanguageProvider>{children}</LanguageProvider>
+        <LanguageProvider initialLocale={initialLocale}>{children}</LanguageProvider>
         <Scripts />
       </body>
     </html>

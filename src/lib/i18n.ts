@@ -4,6 +4,57 @@ export const LANGUAGES: { code: Locale; name: string }[] = [
   { code: "it", name: "Italiano" },
 ];
 export const DEFAULT_LOCALE: Locale = "en";
+export const LOCALE_STORAGE_KEY = "streamapp-locale";
+
+export function isLocale(value: unknown): value is Locale {
+  return typeof value === "string" && LANGUAGES.some((l) => l.code === value);
+}
+
+export function matchLocale(tag: string | null | undefined): Locale | null {
+  if (!tag) return null;
+  const normalized = tag.trim().toLowerCase();
+  if (!normalized || normalized === "*") return null;
+  if (isLocale(normalized)) return normalized;
+  const primary = normalized.split(/[-_]/)[0];
+  return isLocale(primary) ? primary : null;
+}
+
+export function detectLocaleFromAcceptLanguage(header: string | null | undefined): Locale {
+  if (!header) return DEFAULT_LOCALE;
+  const candidates = header
+    .split(",")
+    .map((part, index) => {
+      const [rawTag, ...params] = part.trim().split(";");
+      const qParam = params.find((p) => p.trim().toLowerCase().startsWith("q="));
+      const rawQ = qParam ? Number.parseFloat(qParam.trim().slice(2)) : 1;
+      const q = Number.isFinite(rawQ) ? Math.max(0, Math.min(1, rawQ)) : 0;
+      return { tag: rawTag?.trim() ?? "", q, index };
+    })
+    .filter((item) => item.tag && item.q > 0)
+    .sort((a, b) => b.q - a.q || a.index - b.index);
+
+  for (const item of candidates) {
+    const matched = matchLocale(item.tag);
+    if (matched) return matched;
+  }
+  return DEFAULT_LOCALE;
+}
+
+export function detectBrowserLocale(): Locale {
+  if (typeof navigator === "undefined") return DEFAULT_LOCALE;
+  const tags =
+    Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : navigator.language
+        ? [navigator.language]
+        : [];
+
+  for (const tag of tags) {
+    const matched = matchLocale(tag);
+    if (matched) return matched;
+  }
+  return DEFAULT_LOCALE;
+}
 export const EN = {
   nav_browse: "Browse",
   nav_search: "Search",
