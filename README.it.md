@@ -2,12 +2,15 @@
 
 [English](./README.md)
 
-Dashboard web per cercare film e serie, consultare catalogo, valutazioni, stagioni, episodi, cast e trailer in italiano. Combina **TMDB** per i metadati e **Vixsrc** per la disponibilità e la riproduzione tramite stream HLS diretti.
+Dashboard web per cercare film, serie TV, anime e cartoni, consultare catalogo, valutazioni, stagioni, episodi, cast e trailer. Combina **TMDB** per i metadati con **[BingeAPI](https://bingeapi.com)** (ad-free) e **Vixsrc** per la riproduzione.
 
 ## Architettura
 
 - **Metadati**: [TMDB](https://www.themoviedb.org/) (titoli, trame in italiano, poster/sfondi HD, cast, trailer, stagioni ed episodi).
-- **Streaming**: [Vixsrc](https://vixsrc.to/) (default per l'italiano; HLS diretto via `hls.js` + fallback iframe) e **BingeAPI** (default per l'inglese; sync `postMessage` bidirezionale), entrambi selezionabili dal player e configurabili da `/admin` o `.env`.
+- **Streaming**:
+  - **[BingeAPI](https://bingeapi.com)** *(default per l'inglese)* — senza pubblicità (ad-free) e il miglior provider per film, serie TV, anime e cartoni, con sottotitoli personalizzabili, supporto OpenSubtitles, fallback su più server e sync `postMessage` bidirezionale.
+  - **[Vixsrc](https://vixsrc.to/)** *(default per l'italiano)* — riproduzione HLS diretta via `hls.js` con fallback iframe; include pubblicità nel player, quindi si consiglia **uBlock Origin** se lo si usa per contenuti italiani o altro.
+  Entrambi sono selezionabili dal player e configurabili da `/admin` o `.env`.
 - **Funzionalità**: Profili multipli, libreria preferiti e cronologia (SQLite), pannello `/admin` e stanze Watch Together in tempo reale.
 
 ## Avvio Rapido
@@ -53,7 +56,7 @@ Tutte le opzioni sono documentate in [`.env.example`](./.env.example). Variabili
 | --- | --- | --- |
 | `PORT` / `SC_PORT` | `3000` / `8000` | Porte del server web di produzione e del servizio Python |
 | `TMDB_API_KEY` | chiave integrata | Chiave API TMDB personale (consigliata in produzione) |
-| `SC_VIXSRC_DOMAIN` | `vixsrc.to` | Host iniziale/fallback (sovrascritto se modificato da `/admin`) |
+| `SC_BINGEAPI_DOMAIN` / `SC_VIXSRC_DOMAIN` | `bingeapi.st` / `vixsrc.to` | Host di riproduzione iniziali (sovrascritti se modificati da `/admin`) |
 | `SC_ADMIN_NAME` / `SC_ADMIN_PASSWORD` | `Admin` / `admin123` | Credenziali del primo profilo amministratore |
 | `SC_CORS_ORIGINS` | `*` | Origini consentite per CORS e WebSocket (restringere in produzione) |
 | `SC_WS_SECRET` | casuale | Segreto HMAC persistente per i ticket WebSocket Watch Together |

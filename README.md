@@ -2,12 +2,15 @@
 
 [Italiano](./README.it.md)
 
-Web dashboard for browsing movies and series — catalogue, ratings, seasons, episodes, cast, and trailers — powered by **TMDB** for metadata and **Vixsrc** for direct HLS playback.
+Web dashboard for browsing movies, TV series, anime, and cartoons — catalogue, ratings, seasons, episodes, cast, and trailers — powered by **TMDB** for metadata, **[BingeAPI](https://bingeapi.com)** (ad-free) and **Vixsrc** for playback.
 
 ## Architecture
 
-- **Metadata**: [TMDB](https://www.themoviedb.org/) (titles, Italian descriptions, HD posters/backdrops, cast, trailers, seasons/episodes).
-- **Streaming**: [Vixsrc](https://vixsrc.to/) (default for Italian; direct HLS via `hls.js` + iframe fallback) and **BingeAPI** (default for English; bidirectional `postMessage` sync), both selectable in the player and configurable from `/admin` or `.env`.
+- **Metadata**: [TMDB](https://www.themoviedb.org/) (titles, descriptions, HD posters/backdrops, cast, trailers, seasons/episodes).
+- **Streaming**:
+  - **[BingeAPI](https://bingeapi.com)** *(default for English)* — ad-free and the best provider for movies, TV series, anime, and cartoons, featuring customizable subtitles, OpenSubtitles support, multi-server fallback, and bidirectional `postMessage` sync.
+  - **[Vixsrc](https://vixsrc.to/)** *(default for Italian)* — direct HLS playback via `hls.js` with iframe fallback; includes ads in the player, so **uBlock Origin** is recommended when using it for Italian content or anything else.
+  Both are selectable in the player and configurable from `/admin` or `.env`.
 - **Features**: Multi-user profiles, watchlist & watch history (SQLite), `/admin` panel, and real-time Watch Together rooms.
 
 ## Quick Start
@@ -53,7 +56,7 @@ All options are documented in [`.env.example`](./.env.example). Most commonly tu
 | --- | --- | --- |
 | `PORT` / `SC_PORT` | `3000` / `8000` | Production web server and Python API ports |
 | `TMDB_API_KEY` | built-in key | Personal TMDB API key (recommended for public deploys) |
-| `SC_VIXSRC_DOMAIN` | `vixsrc.to` | Initial/fallback playback host (overridden once changed in `/admin`) |
+| `SC_BINGEAPI_DOMAIN` / `SC_VIXSRC_DOMAIN` | `bingeapi.st` / `vixsrc.to` | Initial playback hosts (overridden once changed in `/admin`) |
 | `SC_ADMIN_NAME` / `SC_ADMIN_PASSWORD` | `Admin` / `admin123` | Initial admin profile credentials |
 | `SC_CORS_ORIGINS` | `*` | Allowed CORS & WebSocket origins (restrict in production) |
 | `SC_WS_SECRET` | random per process | Persistent HMAC secret for Watch Together WebSocket tickets |
