@@ -1,0 +1,49 @@
+services:
+  api:
+    build: ./python-service
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SC_DB_PATH: /app/data/streamapp.db
+      SC_UPLOAD_DIR: /app/uploads
+      SC_TRUST_PROXY: "${SC_TRUST_PROXY:-1}"
+    ports:
+      - "${SC_PORT:-8000}:8000"
+    volumes:
+      - streamapp_data:/app/data
+      - streamapp_uploads:/app/uploads
+
+  web:
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: "3000"
+      STREAMING_API_URL: http://api:8000
+      SC_PORT: "${SC_PORT:-8000}"
+    ports:
+      - "${PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  streamapp_data:
+  streamapp_uploads:

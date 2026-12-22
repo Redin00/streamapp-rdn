@@ -22,6 +22,11 @@ npm i
 ```
 
 - **Development**: `npm run dev` (starts FastAPI + Vite dev server).
+- **Docker**:
+  ```sh
+  docker compose up -d --build   # builds & starts web (:3000) + api (:8000) with persistent volumes
+  docker compose down            # stops containers (data & uploads remain in Docker volumes)
+  ```
 - **Production (Build & Run)**:
   ```sh
   npm run build   # builds Nitro node-server bundle into .output/

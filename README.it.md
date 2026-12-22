@@ -22,6 +22,11 @@ npm i
 ```
 
 - **Sviluppo**: `npm run dev` (avvia servizio Python + Vite dev server).
+- **Docker**:
+  ```sh
+  docker compose up -d --build   # compila e avvia web (:3000) + api (:8000) con volumi persistenti
+  docker compose down            # ferma i container (dati e upload restano nei volumi Docker)
+  ```
 - **Produzione (Build ed Esecuzione)**:
   ```sh
   npm run build   # compila il bundle Nitro node-server in .output/

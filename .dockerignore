@@ -1,0 +1,17 @@
+node_modules
+.output
+.git
+.gitignore
+.env
+.env.*
+python-service
+scripts
+README*.md
+.tanstack
+.pytest_cache
+*.log
+.vscode
+.idea
+.DS_Store
+docker-compose*.yml
+Dockerfile*
