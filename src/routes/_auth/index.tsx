@@ -11,14 +11,16 @@ const statsQuery = queryOptions({
   queryKey: ["stats"],
   queryFn: () => getStats(),
 });
-const trendingQuery = queryOptions({
-  queryKey: ["trending"],
-  queryFn: () => getTrending(),
-});
-const latestQuery = queryOptions({
-  queryKey: ["latest"],
-  queryFn: () => getLatest(),
-});
+const trendingQuery = (lang: "it" | "en") =>
+  queryOptions({
+    queryKey: ["trending", lang],
+    queryFn: () => getTrending({ data: { lang } }),
+  });
+const latestQuery = (lang: "it" | "en") =>
+  queryOptions({
+    queryKey: ["latest", lang],
+    queryFn: () => getLatest({ data: { lang } }),
+  });
 const statusQuery = queryOptions({
   queryKey: ["source-status"],
   queryFn: () => getSourceStatus(),
@@ -41,10 +43,11 @@ export const Route = createFileRoute("/_auth/")({
     ],
   }),
   loader: async ({ context }) => {
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     await Promise.all([
       context.queryClient.ensureQueryData(statsQuery),
-      context.queryClient.ensureQueryData(trendingQuery),
-      context.queryClient.ensureQueryData(latestQuery),
+      context.queryClient.ensureQueryData(trendingQuery(lang)),
+      context.queryClient.ensureQueryData(latestQuery(lang)),
       context.queryClient.ensureQueryData(statusQuery),
     ]);
   },
@@ -72,13 +75,13 @@ function StatCard({
 }
 
 function Dashboard() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { browser, adblockActive } = useBrowserInfo();
   const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
 
   const { data: stats } = useSuspenseQuery(statsQuery);
-  const { data: trending } = useSuspenseQuery(trendingQuery);
-  const { data: latest } = useSuspenseQuery(latestQuery);
+  const { data: trending } = useSuspenseQuery(trendingQuery(locale));
+  const { data: latest } = useSuspenseQuery(latestQuery(locale));
   const { data: status } = useSuspenseQuery(statusQuery);
   const hero = trending[0];
 

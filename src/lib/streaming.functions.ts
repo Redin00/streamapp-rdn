@@ -53,13 +53,23 @@ export const getSourceStatus = createServerFn({ method: "GET" }).handler(async (
   live: Boolean(process.env["STREAMING_API_URL"]),
 }));
 
-export const getTrending = createServerFn({ method: "GET" }).handler(
-  async (): Promise<TitleSummary[]> => (await upstream<TitleSummary[]>("/trending")) ?? [],
-);
+export const getTrending = createServerFn({ method: "GET" })
+  .validator((data: { lang?: "it" | "en" | undefined } | undefined) =>
+    z.object({ lang: z.enum(["it", "en"]).default("it") }).parse(data ?? {}),
+  )
+  .handler(
+    async ({ data }): Promise<TitleSummary[]> =>
+      (await upstream<TitleSummary[]>(`/trending?lang=${encodeURIComponent(data.lang)}`)) ?? [],
+  );
 
-export const getLatest = createServerFn({ method: "GET" }).handler(
-  async (): Promise<TitleSummary[]> => (await upstream<TitleSummary[]>("/latest")) ?? [],
-);
+export const getLatest = createServerFn({ method: "GET" })
+  .validator((data: { lang?: "it" | "en" | undefined } | undefined) =>
+    z.object({ lang: z.enum(["it", "en"]).default("it") }).parse(data ?? {}),
+  )
+  .handler(
+    async ({ data }): Promise<TitleSummary[]> =>
+      (await upstream<TitleSummary[]>(`/latest?lang=${encodeURIComponent(data.lang)}`)) ?? [],
+  );
 
 export const getCatalogue = createServerFn({ method: "GET" })
   .validator((data) =>
@@ -69,6 +79,7 @@ export const getCatalogue = createServerFn({ method: "GET" })
         type: z.enum(["all", "movie", "tv"]).default("all"),
         genre: z.string().max(60).optional(),
         sort: z.enum(["popularity", "rating", "newest"]).default("popularity"),
+        lang: z.enum(["it", "en"]).default("it"),
       })
       .parse(data),
   )
@@ -77,6 +88,7 @@ export const getCatalogue = createServerFn({ method: "GET" })
       page: String(data.page),
       type: data.type,
       sort: data.sort,
+      lang: data.lang,
     });
     if (data.genre && data.genre !== "all") {
       query.set("genre", data.genre);
@@ -98,18 +110,35 @@ export const getStats = createServerFn({ method: "GET" }).handler(
 );
 
 export const searchTitles = createServerFn({ method: "GET" })
-  .validator((data) => z.object({ query: z.string().max(120) }).parse(data))
+  .validator((data) =>
+    z
+      .object({
+        query: z.string().max(120),
+        lang: z.enum(["it", "en"]).default("it"),
+      })
+      .parse(data),
+  )
   .handler(async ({ data }): Promise<TitleSummary[]> => {
     const q = data.query.trim();
     if (!q) return [];
-    return (await upstream<TitleSummary[]>(`/search?q=${encodeURIComponent(q)}`)) ?? [];
+    const params = new URLSearchParams({ q, lang: data.lang });
+    return (await upstream<TitleSummary[]>(`/search?${params.toString()}`)) ?? [];
   });
 
 export const getTitle = createServerFn({ method: "GET" })
-  .validator((data) => z.object({ id: z.string() }).parse(data))
+  .validator((data) =>
+    z
+      .object({
+        id: z.string(),
+        lang: z.enum(["it", "en"]).default("it"),
+      })
+      .parse(data),
+  )
   .handler(
     async ({ data }): Promise<TitleDetail | null> =>
-      await upstream<TitleDetail>(`/title/${encodeURIComponent(data.id)}`),
+      await upstream<TitleDetail>(
+        `/title/${encodeURIComponent(data.id)}?lang=${encodeURIComponent(data.lang)}`,
+      ),
   );
 
 export const getPlayerConfig = createServerFn({ method: "GET" }).handler(

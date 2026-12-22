@@ -50,10 +50,10 @@ import {
 import type { PlayerProviderId } from "@/lib/streaming/types";
 import { useTranslation } from "@/lib/i18n-hook";
 
-const titleQuery = (id: string) =>
+const titleQuery = (id: string, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["title", id],
-    queryFn: () => getTitle({ data: { id } }),
+    queryKey: ["title", id, lang],
+    queryFn: () => getTitle({ data: { id, lang } }),
   });
 
 const playerQuery = queryOptions({
@@ -114,8 +114,9 @@ export const Route = createFileRoute("/_auth/watch/$id")({
     };
   },
   loader: async ({ context, params }) => {
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     const [title] = await Promise.all([
-      context.queryClient.ensureQueryData(titleQuery(params.id)),
+      context.queryClient.ensureQueryData(titleQuery(params.id, lang)),
       context.queryClient.ensureQueryData(playerQuery),
     ]);
     if (!title) throw notFound();
@@ -141,9 +142,9 @@ function WatchPage() {
   const { viewer } = Route.useRouteContext();
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const { data: title } = useSuspenseQuery(titleQuery(id));
-  const { data: player } = useSuspenseQuery(playerQuery);
   const { t, locale } = useTranslation();
+  const { data: title } = useSuspenseQuery(titleQuery(id, locale));
+  const { data: player } = useSuspenseQuery(playerQuery);
 
   const isSeries = title?.type === "tv";
   const activeSeason = isSeries

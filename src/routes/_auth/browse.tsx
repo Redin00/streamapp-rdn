@@ -24,15 +24,16 @@ interface BrowseParams {
   sort: CatalogueSort;
 }
 
-const catalogueQuery = (params: BrowseParams) =>
+const catalogueQuery = (params: BrowseParams, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["catalogue", params.type, params.sort, params.genre, params.page],
+    queryKey: ["catalogue", lang, params.type, params.sort, params.genre, params.page],
     queryFn: () =>
       getCatalogue({
         data: {
           page: params.page,
           type: params.type,
           sort: params.sort,
+          lang,
           ...(params.genre !== "all" ? { genre: params.genre } : {}),
         },
       }),
@@ -61,7 +62,10 @@ export const Route = createFileRoute("/_auth/browse")({
       },
     ],
   }),
-  loader: ({ context, deps }) => context.queryClient.ensureQueryData(catalogueQuery(deps)),
+  loader: ({ context, deps }) => {
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
+    return context.queryClient.ensureQueryData(catalogueQuery(deps, lang));
+  },
   component: Browse,
 });
 
@@ -116,7 +120,7 @@ function Browse() {
     sort: search.sort ?? "popularity",
   };
 
-  const { data } = useSuspenseQuery(catalogueQuery(params));
+  const { data } = useSuspenseQuery(catalogueQuery(params, locale));
   const genres = ["all", ...data.genres];
   const hasGenres = genres.length > 1;
   const totalPages = data.totalPages;

@@ -248,6 +248,44 @@ TMDB_GENRES: Dict[int, str] = {
     10768: "War & Politics",
 }
 
+TMDB_GENRES_EN: Dict[int, str] = {
+    28: "Action",
+    12: "Adventure",
+    16: "Animation",
+    35: "Comedy",
+    80: "Crime",
+    99: "Documentary",
+    18: "Drama",
+    10751: "Family",
+    14: "Fantasy",
+    36: "History",
+    27: "Horror",
+    10402: "Music",
+    9648: "Mystery",
+    10749: "Romance",
+    878: "Science Fiction",
+    10770: "TV Movie",
+    53: "Thriller",
+    10752: "War",
+    37: "Western",
+    10759: "Action & Adventure",
+    10762: "Kids",
+    10763: "News",
+    10764: "Reality",
+    10765: "Sci-Fi & Fantasy",
+    10766: "Soap",
+    10767: "Talk",
+    10768: "War & Politics",
+}
+
+
+def _tmdb_language(lang: str) -> str:
+    return "en-US" if lang == "en" else "it-IT"
+
+
+def _genres_map(lang: str) -> Dict[int, str]:
+    return TMDB_GENRES_EN if lang == "en" else TMDB_GENRES
+
 MOVIE_GENRE_IDS: Dict[str, int] = {
     "Azione": 28,
     "Avventura": 12,
@@ -671,7 +709,9 @@ def _year(raw: Any) -> int:
     return int(digits[:4]) if digits else 0
 
 
-def summary_from_tmdb(item: Dict[str, Any], default_type: Optional[str] = None) -> Dict[str, Any]:
+def summary_from_tmdb(
+    item: Dict[str, Any], default_type: Optional[str] = None, lang: str = "it"
+) -> Dict[str, Any]:
     """Map a TMDB item to TitleSummary."""
     media_type = default_type or item.get("media_type")
     if not media_type:
@@ -692,7 +732,8 @@ def summary_from_tmdb(item: Dict[str, Any], default_type: Optional[str] = None) 
     if item.get("genres"):
         genres = [g.get("name") for g in item["genres"] if isinstance(g, dict) and g.get("name")]
     elif item.get("genre_ids"):
-        genres = [TMDB_GENRES[gid] for gid in item["genre_ids"] if gid in TMDB_GENRES]
+        gmap = _genres_map(lang)
+        genres = [gmap[gid] for gid in item["genre_ids"] if gid in gmap]
 
     slug = f"{tmdb_id}-{media_type}-{_slugify(title)}" if title else f"{tmdb_id}-{media_type}"
 
@@ -710,9 +751,10 @@ def summary_from_tmdb(item: Dict[str, Any], default_type: Optional[str] = None) 
     }
 
 
-def _fetch_season_episodes(tmdb_id: int, s_num: int) -> List[Dict[str, Any]]:
+def _fetch_season_episodes(tmdb_id: int, s_num: int, lang: str = "it") -> List[Dict[str, Any]]:
     try:
-        s_data = tmdb_get(f"/tv/{tmdb_id}/season/{s_num}", {"language": "it-IT"})
+        s_data = tmdb_get(f"/tv/{tmdb_id}/season/{s_num}", {"language": _tmdb_language(lang)})
+        ep_label = "Episode" if lang == "en" else "Episodio"
         episodes = []
         for ep in s_data.get("episodes") or []:
             e_num = int(ep.get("episode_number") or 1)
@@ -720,7 +762,7 @@ def _fetch_season_episodes(tmdb_id: int, s_num: int) -> List[Dict[str, Any]]:
                 {
                     "id": ep.get("id") or 0,
                     "number": e_num,
-                    "name": ep.get("name") or f"Episodio {e_num}",
+                    "name": ep.get("name") or f"{ep_label} {e_num}",
                     "plot": ep.get("overview") or "",
                     "duration": ep.get("runtime") or 0,
                 }
@@ -731,7 +773,9 @@ def _fetch_season_episodes(tmdb_id: int, s_num: int) -> List[Dict[str, Any]]:
         return []
 
 
-def detail_from_tmdb(data: Dict[str, Any], media_type: str) -> Dict[str, Any]:
+def detail_from_tmdb(
+    data: Dict[str, Any], media_type: str, lang: str = "it"
+) -> Dict[str, Any]:
     """Map TMDB detail payload to TitleDetail."""
     tmdb_id = int(data.get("id") or 0)
     title = data.get("title") or data.get("name") or "Untitled"
@@ -765,9 +809,10 @@ def detail_from_tmdb(data: Dict[str, Any], media_type: str) -> Dict[str, Any]:
 
     if media_type == "tv":
         raw_seasons = [s for s in data.get("seasons") or [] if (s.get("season_number") or 0) > 0]
+        season_label = "Season" if lang == "en" else "Stagione"
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
             futures = {
-                executor.submit(_fetch_season_episodes, tmdb_id, s["season_number"]): s
+                executor.submit(_fetch_season_episodes, tmdb_id, s["season_number"], lang): s
                 for s in raw_seasons
             }
             for future in concurrent.futures.as_completed(futures):
@@ -782,7 +827,7 @@ def detail_from_tmdb(data: Dict[str, Any], media_type: str) -> Dict[str, Any]:
                 seasons.append(
                     {
                         "number": s_num,
-                        "name": s_info.get("name") or f"Stagione {s_num}",
+                        "name": s_info.get("name") or f"{season_label} {s_num}",
                         "episodes": eps,
                     }
                 )
@@ -1067,35 +1112,41 @@ def stream(
 
 
 @app.get("/search", dependencies=[Depends(limit_requests("search", 40, 60.0))])
-def search(q: str = Query(..., max_length=120)):
-    """Search titles via TMDB."""
+def search(
+    q: str = Query(..., max_length=120),
+    lang: str = Query("it", pattern="^(it|en)$"),
+):
+    """Search titles via TMDB in the requested locale (it-IT or en-US)."""
+    tmdb_lang = "en-US" if lang == "en" else "it-IT"
     try:
-        payload = tmdb_get("/search/multi", {"query": q, "language": "it-IT"})
+        payload = tmdb_get("/search/multi", {"query": q, "language": tmdb_lang})
         results = payload.get("results") or []
         items = []
         for r in results:
             if r.get("media_type") not in ("movie", "tv"):
                 continue
-            items.append(summary_from_tmdb(r))
+            items.append(summary_from_tmdb(r, lang=lang))
         return items
     except HTTPException:
         raise
     except Exception:
-        log.exception("search q=%r failed", q)
+        log.exception("search q=%r lang=%r failed", q, lang)
         raise HTTPException(status_code=502, detail="TMDB search failed")
 
 
 @app.get("/trending")
-def trending():
+def trending(lang: str = Query("it", pattern="^(it|en)$")):
     """Trending movies and TV series."""
+    tmdb_lang = _tmdb_language(lang)
+
     def get_trending():
-        payload = tmdb_get("/trending/all/week", {"language": "it-IT"})
+        payload = tmdb_get("/trending/all/week", {"language": tmdb_lang})
         results = payload.get("results") or []
         items = []
         for r in results:
             if r.get("media_type") not in ("movie", "tv"):
                 continue
-            items.append(summary_from_tmdb(r))
+            items.append(summary_from_tmdb(r, lang=lang))
 
         # Prioritize titles that exist on Vixsrc if available
         if _vixsrc_loaded and (_vixsrc_movies or _vixsrc_tv):
@@ -1111,7 +1162,7 @@ def trending():
         return items[:24]
 
     try:
-        return cached("trending", get_trending, ttl=1800)
+        return cached(f"trending:{lang}", get_trending, ttl=1800)
     except HTTPException:
         raise
     except Exception:
@@ -1120,17 +1171,19 @@ def trending():
 
 
 @app.get("/latest")
-def latest():
+def latest(lang: str = Query("it", pattern="^(it|en)$")):
     """Latest movies and TV series."""
+    tmdb_lang = _tmdb_language(lang)
+
     def get_latest():
-        m_payload = tmdb_get("/movie/now_playing", {"language": "it-IT", "page": 1})
-        tv_payload = tmdb_get("/tv/on_the_air", {"language": "it-IT", "page": 1})
+        m_payload = tmdb_get("/movie/now_playing", {"language": tmdb_lang, "page": 1})
+        tv_payload = tmdb_get("/tv/on_the_air", {"language": tmdb_lang, "page": 1})
         m_items = [
-            summary_from_tmdb(r, default_type="movie")
+            summary_from_tmdb(r, default_type="movie", lang=lang)
             for r in (m_payload.get("results") or [])
         ]
         tv_items = [
-            summary_from_tmdb(r, default_type="tv")
+            summary_from_tmdb(r, default_type="tv", lang=lang)
             for r in (tv_payload.get("results") or [])
         ]
         all_items = m_items + tv_items
@@ -1149,7 +1202,7 @@ def latest():
         return all_items[:60]
 
     try:
-        return cached("latest", get_latest, ttl=1800)
+        return cached(f"latest:{lang}", get_latest, ttl=1800)
     except HTTPException:
         raise
     except Exception:
@@ -1163,23 +1216,34 @@ def catalogue(
     type: str = Query("all", pattern="^(all|movie|tv)$"),
     genre: Optional[str] = Query(None, max_length=60),
     sort: str = Query("popularity", pattern="^(popularity|rating|newest)$"),
+    lang: str = Query("it", pattern="^(it|en)$"),
 ):
     """Paginated catalogue backed by TMDB Discover with type, genre, and sort filters."""
+    tmdb_lang = _tmdb_language(lang)
     raw_genre = (genre or "").strip()
     genre_key = "" if raw_genre.lower() in ("", "all") else raw_genre
 
-    genres_for_type = (
-        MOVIE_GENRE_NAMES
-        if type == "movie"
-        else TV_GENRE_NAMES
-        if type == "tv"
-        else ALL_GENRE_NAMES
-    )
+    gmap = _genres_map(lang)
+    genres_for_type = [
+        gmap[gid]
+        for gid in (
+            MOVIE_GENRE_IDS.values()
+            if type == "movie"
+            else TV_GENRE_IDS.values()
+            if type == "tv"
+            else dict.fromkeys([*MOVIE_GENRE_IDS.values(), *TV_GENRE_IDS.values()])
+        )
+        if gid in gmap
+    ]
 
-    # Resolve genre case-insensitively against the fixed whitelist to keep cache keys bounded
+    # Resolve genre case-insensitively against both Italian and English names
     matched_genre: Optional[str] = None
     if genre_key:
         lower_lookup = {name.lower(): name for name in ALL_GENRE_NAMES}
+        for gid, it_name in TMDB_GENRES.items():
+            en_name = TMDB_GENRES_EN.get(gid)
+            if en_name and it_name in lower_lookup.values():
+                lower_lookup[en_name.lower()] = it_name
         matched_genre = lower_lookup.get(genre_key.lower())
         if matched_genre is None:
             return {
@@ -1190,12 +1254,12 @@ def catalogue(
                 "genres": genres_for_type,
             }
 
-    cache_key = f"catalogue:{type}:{sort}:{matched_genre or 'all'}:{page}"
+    cache_key = f"catalogue:{lang}:{type}:{sort}:{matched_genre or 'all'}:{page}"
 
     def build_params(media_kind: str) -> Optional[Dict[str, Any]]:
         today_iso = date.today().isoformat()
         params: Dict[str, Any] = {
-            "language": "it-IT",
+            "language": tmdb_lang,
             "page": page,
             "include_adult": "false",
         }
@@ -1235,7 +1299,7 @@ def catalogue(
             return ([], 0, 0)
         payload = tmdb_get(f"/discover/{media_kind}", params)
         items = [
-            summary_from_tmdb(r, default_type=media_kind)
+            summary_from_tmdb(r, default_type=media_kind, lang=lang)
             for r in (payload.get("results") or [])
         ]
         total_pages = min(MAX_CATALOGUE_PAGES, max(0, int(payload.get("total_pages") or 0)))
@@ -1314,10 +1378,11 @@ def catalogue(
 
 
 @app.get("/title/{content_id}", dependencies=[Depends(limit_requests("title_detail", 90, 60.0))])
-def title(content_id: str):
-    """Fetch title details, cast, trailers, and seasons/episodes."""
+def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
+    """Fetch title details, cast, trailers, and seasons/episodes in the requested locale."""
     if len(content_id) > 200:
         raise HTTPException(status_code=400, detail="Invalid title id")
+    tmdb_lang = _tmdb_language(lang)
 
     def load():
         match = re.match(r"^(\d+)(?:-(movie|tv))?", content_id.strip())
@@ -1330,23 +1395,23 @@ def title(content_id: str):
         if inferred_type in ("movie", "tv"):
             data = tmdb_get(
                 f"/{inferred_type}/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": "it-IT"},
+                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
             )
-            return detail_from_tmdb(data, inferred_type)
+            return detail_from_tmdb(data, inferred_type, lang=lang)
 
         # 2. If known from vixsrc catalog
         if tmdb_id in _vixsrc_tv and tmdb_id not in _vixsrc_movies:
             data = tmdb_get(
                 f"/tv/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": "it-IT"},
+                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
             )
-            return detail_from_tmdb(data, "tv")
+            return detail_from_tmdb(data, "tv", lang=lang)
         if tmdb_id in _vixsrc_movies and tmdb_id not in _vixsrc_tv:
             data = tmdb_get(
                 f"/movie/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": "it-IT"},
+                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
             )
-            return detail_from_tmdb(data, "movie")
+            return detail_from_tmdb(data, "movie", lang=lang)
 
         # 3. Check both and match slug or compare popularity
         m_data = None
@@ -1354,22 +1419,22 @@ def title(content_id: str):
         try:
             m_data = tmdb_get(
                 f"/movie/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": "it-IT"},
+                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
             )
         except Exception:
             pass
         try:
             t_data = tmdb_get(
                 f"/tv/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": "it-IT"},
+                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
             )
         except Exception:
             pass
 
         if m_data and not t_data:
-            return detail_from_tmdb(m_data, "movie")
+            return detail_from_tmdb(m_data, "movie", lang=lang)
         if t_data and not m_data:
-            return detail_from_tmdb(t_data, "tv")
+            return detail_from_tmdb(t_data, "tv", lang=lang)
         if not m_data and not t_data:
             raise HTTPException(status_code=404, detail="Title not found on TMDB")
 
@@ -1379,18 +1444,18 @@ def title(content_id: str):
         t_slug = _slugify(t_data.get("name") or "")
 
         if slug_tail and t_slug and t_slug in slug_tail:
-            return detail_from_tmdb(t_data, "tv")
+            return detail_from_tmdb(t_data, "tv", lang=lang)
         if slug_tail and m_slug and m_slug in slug_tail:
-            return detail_from_tmdb(m_data, "movie")
+            return detail_from_tmdb(m_data, "movie", lang=lang)
 
         m_pop = float(m_data.get("popularity") or 0.0)
         t_pop = float(t_data.get("popularity") or 0.0)
         if t_pop > m_pop:
-            return detail_from_tmdb(t_data, "tv")
-        return detail_from_tmdb(m_data, "movie")
+            return detail_from_tmdb(t_data, "tv", lang=lang)
+        return detail_from_tmdb(m_data, "movie", lang=lang)
 
     try:
-        return cached(f"title:{content_id}", load, ttl=86400)
+        return cached(f"title:{lang}:{content_id}", load, ttl=86400)
     except HTTPException:
         raise
     except Exception:

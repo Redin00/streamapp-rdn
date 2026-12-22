@@ -37,7 +37,7 @@ export const Route = createFileRoute("/_auth/search")({
 });
 
 function SearchPage() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { q } = Route.useSearch();
   const navigate = Route.useNavigate();
   const query = q?.trim() ?? "";
@@ -49,8 +49,8 @@ function SearchPage() {
   }, [query]);
 
   const { data, isFetching } = useQuery({
-    queryKey: ["search", query],
-    queryFn: () => run({ data: { query } }),
+    queryKey: ["search", query, locale],
+    queryFn: () => run({ data: { query, lang: locale } }),
     enabled: query.length > 0,
     staleTime: 60_000,
   });

@@ -241,6 +241,59 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         self.assertEqual(res["totalPages"], 0)
         self.assertEqual(res["totalResults"], 0)
 
+    @patch("main.tmdb_get")
+    def test_search_respects_language(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = {"results": []}
+
+        main.search(q="Fight Club", lang="en")
+        mock_tmdb_get.assert_called_with("/search/multi", {"query": "Fight Club", "language": "en-US"})
+
+        main.search(q="La vita è bella", lang="it")
+        mock_tmdb_get.assert_called_with(
+            "/search/multi", {"query": "La vita è bella", "language": "it-IT"}
+        )
+
+    @patch("main.tmdb_get")
+    def test_title_and_catalogue_respect_english_language(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = {
+            "id": 550,
+            "title": "Fight Club",
+            "overview": "An insomniac office worker...",
+            "release_date": "1999-10-15",
+            "vote_average": 8.4,
+            "genres": [{"id": 18, "name": "Drama"}],
+            "credits": {"cast": []},
+            "videos": {"results": []},
+        }
+        detail = main.title("550-movie-fight-club", lang="en")
+        self.assertEqual(detail["plot"], "An insomniac office worker...")
+        mock_tmdb_get.assert_called_with(
+            "/movie/550",
+            {"append_to_response": "credits,videos,external_ids", "language": "en-US"},
+        )
+
+        mock_tmdb_get.return_value = {
+            "page": 1,
+            "total_pages": 1,
+            "total_results": 1,
+            "results": [
+                {
+                    "id": 550,
+                    "title": "Fight Club",
+                    "release_date": "1999-10-15",
+                    "vote_average": 8.4,
+                    "genre_ids": [28, 18],
+                }
+            ],
+        }
+        cat = main.catalogue(page=1, type="movie", genre="Action", sort="popularity", lang="en")
+        self.assertIn("Action", cat["genres"])
+        self.assertEqual(cat["items"][0]["genres"], ["Action", "Drama"])
+        path, params = mock_tmdb_get.call_args[0]
+        self.assertEqual(path, "/discover/movie")
+        self.assertEqual(params["language"], "en-US")
+        self.assertEqual(params["with_genres"], "28")
+
     def test_player_endpoint_returns_multi_providers(self):
         res = main.player()
         self.assertIn("provider", res)

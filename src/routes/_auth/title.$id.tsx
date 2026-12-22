@@ -20,10 +20,10 @@ const titleSearchSchema = z.object({
   from: z.string().max(500).optional(),
 });
 
-const titleQuery = (id: string) =>
+const titleQuery = (id: string, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["title", id],
-    queryFn: () => getTitle({ data: { id } }),
+    queryKey: ["title", id, lang],
+    queryFn: () => getTitle({ data: { id, lang } }),
   });
 
 export const Route = createFileRoute("/_auth/title/$id")({
@@ -34,8 +34,9 @@ export const Route = createFileRoute("/_auth/title/$id")({
     return from ? { from } : {};
   },
   loader: async ({ context, params }) => {
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     const [title] = await Promise.all([
-      context.queryClient.ensureQueryData(titleQuery(params.id)),
+      context.queryClient.ensureQueryData(titleQuery(params.id, lang)),
       context.queryClient.ensureQueryData(libraryQuery),
       context.queryClient.ensureQueryData(historyQuery),
     ]);
@@ -71,10 +72,10 @@ function TitlePage() {
   const router = useRouter();
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const { data } = useSuspenseQuery(titleQuery(id));
+  const { t, locale } = useTranslation();
+  const { data } = useSuspenseQuery(titleQuery(id, locale));
   const { data: library } = useSuspenseQuery(libraryQuery);
   const { data: history } = useSuspenseQuery(historyQuery);
-  const { t } = useTranslation();
   const [season, setSeason] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
