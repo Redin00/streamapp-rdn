@@ -272,7 +272,13 @@ function WatchPage() {
   const activeProviderRef = useRef<PlayerProviderId>(selectedProvider);
   activeProviderRef.current = selectedProvider;
   const activeEmbedUrlRef = useRef<string | null>(embedUrl);
-  const pendingBingeSeekRef = useRef<{ time: number; autoplay?: boolean | undefined } | null>(null);
+  const pendingBingeSeekRef = useRef<{
+    time: number;
+    autoplay?: boolean | undefined;
+    attempts: number;
+    lastSentAt: number;
+    createdAt: number;
+  } | null>(null);
   const [bingeServerName, setBingeServerName] = useState<string | null>(null);
   const [fallbackTimerRunning, setFallbackTimerRunning] = useState(false);
   const [displaySeconds, setDisplaySeconds] = useState(0);
@@ -604,6 +610,9 @@ function WatchPage() {
           pendingBingeSeekRef.current = {
             time: numericStart ?? 0,
             autoplay,
+            attempts: 0,
+            lastSentAt: 0,
+            createdAt: now,
           };
         } else {
           pendingBingeSeekRef.current = null;
@@ -702,8 +711,17 @@ function WatchPage() {
         remoteActionRef.current = { type: "play", ts: Date.now() };
         latestSecondsRef.current = time;
         setDisplaySeconds(Math.floor(Math.max(0, time)));
-        if (Math.abs(cur - time) > 2.0) {
+        if (time > 0 && Math.abs(cur - time) > 2.0) {
+          pendingBingeSeekRef.current = {
+            time,
+            autoplay: true,
+            attempts: 1,
+            lastSentAt: Date.now(),
+            createdAt: Date.now(),
+          };
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
+        } else {
+          pendingBingeSeekRef.current = null;
         }
         sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
       } else {
@@ -765,7 +783,16 @@ function WatchPage() {
         const cur = latestSecondsRef.current ?? 0;
         sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
         if (Math.abs(cur - time) > 1.5) {
+          pendingBingeSeekRef.current = {
+            time,
+            autoplay: false,
+            attempts: 1,
+            lastSentAt: Date.now(),
+            createdAt: Date.now(),
+          };
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
+        } else {
+          pendingBingeSeekRef.current = null;
         }
       }
     },
@@ -796,6 +823,13 @@ function WatchPage() {
       if (playlistUrl && !hlsFailed) {
         hlsPlayerRef.current?.seek(time);
       } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        pendingBingeSeekRef.current = {
+          time,
+          autoplay: !isRoomPausedRef.current,
+          attempts: 1,
+          lastSentAt: Date.now(),
+          createdAt: Date.now(),
+        };
         sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
       } else {
         if (remoteSeekDebounceRef.current) {
@@ -813,7 +847,7 @@ function WatchPage() {
   );
 
   const onRemoteMediaChange = useCallback(
-    (media: PartyMedia, roomCode?: string) => {
+    (media: PartyMedia, roomCode?: string, incomingTime?: number) => {
       const isDifferentSlug = Boolean(media.slug && media.slug !== slug);
       const targetSeason = media.type === "tv" ? (media.season ?? 1) : undefined;
       const targetEpisode = media.type === "tv" ? (media.episode ?? 1) : undefined;
@@ -861,11 +895,22 @@ function WatchPage() {
           partyLangRef.current = nextLang;
           setSelectedLang(nextLang);
         }
-        const cur = latestSecondsRef.current ?? 0;
+        const roomStateTime = partyRef.current.room?.state?.time;
+        const cur =
+          typeof incomingTime === "number" && Number.isFinite(incomingTime) && incomingTime >= 0
+            ? incomingTime
+            : typeof roomStateTime === "number" &&
+                Number.isFinite(roomStateTime) &&
+                roomStateTime > 0
+              ? roomStateTime
+              : (latestSecondsRef.current ?? 0);
+        const shouldPlay = partyRef.current.room?.state?.isPlaying ?? isLocalPlayingRef.current;
+        latestSecondsRef.current = cur;
+        setDisplaySeconds(Math.floor(Math.max(0, cur)));
         lastReloadMetaRef.current = null;
         reloadPlayer(
           cur > 0 ? cur : undefined,
-          isLocalPlayingRef.current,
+          shouldPlay,
           nextLang ?? selectedLang,
           true,
           nextProvider ?? selectedProvider,
@@ -1034,9 +1079,12 @@ function WatchPage() {
       if (isDifferentProvider && media.provider) {
         setSelectedProvider(media.provider);
       }
-      const cur = latestSecondsRef.current ?? party.room.state.time ?? 0;
+      const cur = Math.max(0, party.room.state?.time ?? 0);
+      const shouldPlay = Boolean(party.room.state?.isPlaying);
+      latestSecondsRef.current = cur;
+      setDisplaySeconds(Math.floor(cur));
       lastReloadMetaRef.current = null;
-      reloadPlayer(cur > 0 ? cur : undefined, isLocalPlaying, nextLang, true, nextProvider);
+      reloadPlayer(cur > 0 ? cur : undefined, shouldPlay, nextLang, true, nextProvider);
     }
   }, [
     party.room,
@@ -1054,10 +1102,13 @@ function WatchPage() {
     reloadPlayer,
   ]);
 
-  // Broadcast media changes when switching episodes, language, or server (host or guest)
+  // Broadcast media changes ONLY when navigating to a different movie/episode.
+  // Explicit server and language switches are broadcasted directly by
+  // handleProviderChange and handleLanguageChange so joining guests never
+  // overwrite the host's room provider/language with their own browser defaults.
   useEffect(() => {
     if (!party.room || !title) return;
-    const mediaKey = `${slug}:${season}:${episode}:${selectedLang}:${selectedProvider}`;
+    const mediaKey = `${slug}:${season}:${episode}`;
     if (lastBroadcastMediaRef.current === mediaKey) return;
 
     const prevMedia = party.room.media;
@@ -1066,39 +1117,27 @@ function WatchPage() {
       prevMedia.slug === slug &&
       (title.type !== "tv" ||
         ((prevMedia.season ?? 1) === (activeSeason?.number ?? 1) &&
-          (prevMedia.episode ?? 1) === (activeEpisode?.number ?? 1))) &&
-      (!prevMedia.lang || prevMedia.lang === selectedLang) &&
-      (!prevMedia.provider || prevMedia.provider === selectedProvider);
+          (prevMedia.episode ?? 1) === (activeEpisode?.number ?? 1)));
 
     if (isSameAsRoomMedia) {
       lastBroadcastMediaRef.current = mediaKey;
       return;
     }
 
-    const isDifferentMedia =
-      !prevMedia ||
-      prevMedia.slug !== slug ||
-      (title.type === "tv" &&
-        ((prevMedia.season ?? 1) !== (activeSeason?.number ?? 1) ||
-          (prevMedia.episode ?? 1) !== (activeEpisode?.number ?? 1)));
-
     lastBroadcastMediaRef.current = mediaKey;
 
-    // When switching to a different episode or title, timestamp must reset to 0
-    const timeToSend = isDifferentMedia ? 0 : (latestSecondsRef.current ?? 0);
-    if (isDifferentMedia) {
-      latestSecondsRef.current = 0;
-      setDisplaySeconds(0);
-      setIsEnded(false);
-      isEndedRef.current = false;
-      isRoomPausedRef.current = true;
-      setIsPausedByRemote(true);
-      isPausedByRemoteRef.current = true;
-      setIsLocalPlaying(false);
-      isLocalPlayingRef.current = false;
-      setFallbackTimerRunning(false);
-      lastReloadMetaRef.current = null;
-    }
+    // Switching to a different episode or title always resets the room timestamp to 0
+    latestSecondsRef.current = 0;
+    setDisplaySeconds(0);
+    setIsEnded(false);
+    isEndedRef.current = false;
+    isRoomPausedRef.current = true;
+    setIsPausedByRemote(true);
+    isPausedByRemoteRef.current = true;
+    setIsLocalPlaying(false);
+    isLocalPlayingRef.current = false;
+    setFallbackTimerRunning(false);
+    lastReloadMetaRef.current = null;
 
     party.sendChangeMedia(
       {
@@ -1111,7 +1150,7 @@ function WatchPage() {
         lang: selectedLang,
         provider: selectedProvider,
       },
-      timeToSend,
+      0,
     );
   }, [
     party.room,
@@ -1351,6 +1390,7 @@ function WatchPage() {
         }
       }
       if (res.room.state) {
+        initialVixsrcLoadedRef.current = `${slug}:${season}:${episode}`;
         const roomTime = Math.max(0, res.room.state.time || 0);
         latestSecondsRef.current = roomTime;
         setDisplaySeconds(Math.floor(roomTime));
@@ -1360,6 +1400,7 @@ function WatchPage() {
           isPausedByRemoteRef.current = false;
           setIsLocalPlaying(true);
           isLocalPlayingRef.current = true;
+          lastReloadMetaRef.current = null;
           reloadPlayer(roomTime, true, res.room.media?.lang || undefined, true, joinedProvider);
         } else {
           isRoomPausedRef.current = true;
@@ -1425,6 +1466,26 @@ function WatchPage() {
         ? party.room.state.time
         : undefined
       : (marker ?? undefined);
+    const roomLang =
+      party.room && isRoomMatchingMedia && party.room.media?.lang
+        ? party.room.media.lang
+        : selectedLang;
+    const roomProvider =
+      party.room &&
+      isRoomMatchingMedia &&
+      party.room.media?.provider &&
+      enabledProviders.some((p) => p.id === party.room?.media?.provider)
+        ? party.room.media.provider
+        : selectedProvider;
+    if (party.room && isRoomMatchingMedia) {
+      if (roomLang !== selectedLang) {
+        setSelectedLang(roomLang);
+        partyLangRef.current = roomLang;
+      }
+      if (roomProvider !== selectedProvider) {
+        setSelectedProvider(roomProvider);
+      }
+    }
     if (initialStart !== undefined && Number.isFinite(initialStart)) {
       latestSecondsRef.current = initialStart;
       setDisplaySeconds(Math.floor(Math.max(0, initialStart)));
@@ -1445,7 +1506,7 @@ function WatchPage() {
         lastReloadMetaRef.current = null;
       }
     }
-    reloadPlayer(initialStart, initialAutoplay, undefined, Boolean(party.room));
+    reloadPlayer(initialStart, initialAutoplay, roomLang, Boolean(party.room), roomProvider);
   }, [
     title?.tmdbId,
     player,
@@ -1458,6 +1519,9 @@ function WatchPage() {
     party.error,
     isRoomMatchingMedia,
     marker,
+    selectedLang,
+    selectedProvider,
+    enabledProviders,
     reloadPlayer,
   ]);
 
@@ -2052,26 +2116,51 @@ function WatchPage() {
           setHasPlayerTelemetry(true);
           setFallbackTimerRunning(false);
         }
-        // Apply pending resume / room-join seek & autoplay once BingeAPI is ready
+        // Apply pending resume / room-join seek & autoplay reliably across BingeAPI startup
+        // (keeps retrying up to 5 times / 15s until BingeAPI actually reports time near target,
+        // and suppresses outgoing echoes so 00:00 never overwrites the room timestamp)
         const pending = pendingBingeSeekRef.current;
-        if (
-          pending &&
-          (eventName === "duration" || eventName === "play" || eventName === "timeupdate")
-        ) {
-          pendingBingeSeekRef.current = null;
-          lastRemoteReloadRef.current = Date.now();
-          if (pending.time > 0) {
-            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", pending.time);
-          }
-          if (pending.autoplay === true) {
-            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
-          } else if (pending.autoplay === false) {
-            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+        if (pending) {
+          const nowMs = Date.now();
+          if (eventName === "serverchange") {
+            // Re-arm seek immediately after an internal BingeAPI server failover
+            pending.lastSentAt = 0;
+            return;
           }
           if (eventName === "duration") {
             if (totalDuration !== null && totalDuration > 0) {
               lastKnownDurationRef.current = totalDuration;
             }
+          }
+          const converged =
+            seconds !== null && (pending.time <= 0 || Math.abs(seconds - pending.time) <= 3.5);
+          const expired = pending.attempts >= 5 || nowMs - pending.createdAt > 15_000;
+
+          if (converged || expired) {
+            pendingBingeSeekRef.current = null;
+          } else if (
+            (eventName === "duration" || eventName === "play" || eventName === "timeupdate") &&
+            nowMs - pending.lastSentAt >= 1200
+          ) {
+            pending.attempts += 1;
+            pending.lastSentAt = nowMs;
+            lastRemoteReloadRef.current = nowMs;
+            if (pending.time > 0) {
+              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", pending.time);
+            }
+            if (pending.autoplay === true) {
+              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+            } else if (pending.autoplay === false) {
+              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+            }
+            return;
+          } else if (
+            eventName === "timeupdate" &&
+            pending.time > 3 &&
+            seconds !== null &&
+            Math.abs(seconds - pending.time) > 5
+          ) {
+            // Still converging — ignore pre-seek 0s update so room/marker isn't clobbered
             return;
           }
         }

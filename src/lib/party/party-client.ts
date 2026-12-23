@@ -58,7 +58,7 @@ interface UseWatchPartyOptions {
   onRemotePlay?: (time: number, isSyncTick?: boolean) => void;
   onRemotePause?: (time: number) => void;
   onRemoteSeek?: (time: number) => void;
-  onRemoteMediaChange?: (media: PartyMedia, roomCode?: string) => void;
+  onRemoteMediaChange?: (media: PartyMedia, roomCode?: string, time?: number) => void;
   onRoomNotFound?: () => void;
   getCurrentTime?: () => number;
   getIsPlaying?: () => boolean;
@@ -404,11 +404,17 @@ export function useWatchParty({
                 data.room.hostId !== effectiveId;
 
               if (isGuest) {
-                if (onRemoteMediaChangeRef.current) {
-                  onRemoteMediaChangeRef.current(data.room.media, data.room.code);
-                }
                 const now = Date.now();
-                if (isInitialRoomLoad && now - lastInitialSyncTsRef.current > 4000) {
+                const shouldInitialSync =
+                  isInitialRoomLoad && now - lastInitialSyncTsRef.current > 4000;
+                if (onRemoteMediaChangeRef.current) {
+                  onRemoteMediaChangeRef.current(
+                    data.room.media,
+                    data.room.code,
+                    shouldInitialSync ? data.room.state.time : undefined,
+                  );
+                }
+                if (shouldInitialSync) {
                   lastInitialSyncTsRef.current = now;
                   withRemoteSync(() => {
                     if (data.room.state.isPlaying) {
@@ -417,7 +423,7 @@ export function useWatchParty({
                     } else {
                       if (onRemotePauseRef.current) onRemotePauseRef.current(data.room.state.time);
                     }
-                  }, 400);
+                  }, 1500);
                 }
               }
 
@@ -731,13 +737,19 @@ export function useWatchParty({
 
           // If member is not host, synchronize media and initial playback state ONLY ONCE on initial load
           if (msg.yourAccountId !== msg.data.hostId) {
-            if (onRemoteMediaChangeRef.current) {
-              onRemoteMediaChangeRef.current(msg.data.media, msg.data.code);
-            }
             const isInitialRoomLoad = !hasReceivedInitialRoomRef.current;
             hasReceivedInitialRoomRef.current = true;
             const now = Date.now();
-            if (isInitialRoomLoad && now - lastInitialSyncTsRef.current > 4000) {
+            const shouldInitialSync =
+              isInitialRoomLoad && now - lastInitialSyncTsRef.current > 4000;
+            if (onRemoteMediaChangeRef.current) {
+              onRemoteMediaChangeRef.current(
+                msg.data.media,
+                msg.data.code,
+                shouldInitialSync ? msg.data.state.time : undefined,
+              );
+            }
+            if (shouldInitialSync) {
               lastInitialSyncTsRef.current = now;
               withRemoteSync(() => {
                 if (msg.data.state.isPlaying) {
@@ -745,7 +757,7 @@ export function useWatchParty({
                 } else {
                   if (onRemotePauseRef.current) onRemotePauseRef.current(msg.data.state.time);
                 }
-              }, 400);
+              }, 1500);
             }
           }
           break;
@@ -880,9 +892,11 @@ export function useWatchParty({
           ) {
             break;
           }
-          if (onRemoteMediaChangeRef.current) {
-            onRemoteMediaChangeRef.current(msg.media, roomCode || undefined);
-          }
+          withRemoteSync(() => {
+            if (onRemoteMediaChangeRef.current) {
+              onRemoteMediaChangeRef.current(msg.media, roomCode || undefined, msg.time);
+            }
+          }, 1500);
           setRoom((prev) => {
             if (!prev) return null;
             const isDifferentMedia =
