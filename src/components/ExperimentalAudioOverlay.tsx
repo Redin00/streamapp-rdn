@@ -53,6 +53,9 @@ interface ParsedVixEvent {
   oldState: string;
 }
 
+/** Empirically calibrated default offset (seconds) between Vixsrc audio and BingeAPI video. */
+export const DEFAULT_EXP_AUDIO_OFFSET = 0.5;
+
 /** Typical latency between sending `play` via postMessage and BingeAPI rendering the next frame. */
 const BINGE_WAKEUP_LEAD_SEC = 0.16;
 /** How far ahead to live-seek BingeAPI when behind Vixsrc so we can read its real keyframe and pause-hold. */
@@ -931,7 +934,7 @@ export function ExperimentalAudioOverlay({
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={() => onOffsetChange(0)}
+                onClick={() => onOffsetChange(DEFAULT_EXP_AUDIO_OFFSET)}
                 className="h-6 px-1.5 text-[11px] text-muted-foreground"
                 title={t("expAudio_resetOffset")}
               >

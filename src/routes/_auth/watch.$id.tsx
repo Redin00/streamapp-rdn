@@ -24,6 +24,7 @@ import { HlsPlayer, type HlsPlayerHandle } from "@/components/HlsPlayer";
 import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
 import {
   type BingeClockSnapshot,
+  DEFAULT_EXP_AUDIO_OFFSET,
   ExperimentalAudioOverlay,
 } from "@/components/ExperimentalAudioOverlay";
 import { WatchTogetherDialog } from "@/components/WatchTogetherDialog";
@@ -289,7 +290,7 @@ function WatchPage() {
   const [expAudioEnabled, setExpAudioEnabled] = useState(false);
   const expAudioEnabledRef = useRef(false);
   expAudioEnabledRef.current = expAudioEnabled;
-  const [expAudioOffset, setExpAudioOffset] = useState(0);
+  const [expAudioOffset, setExpAudioOffset] = useState(DEFAULT_EXP_AUDIO_OFFSET);
   const [expAudioAutoFollow, setExpAudioAutoFollow] = useState(true);
   const [expBingeClock, setExpBingeClock] = useState<BingeClockSnapshot>({
     time: 0,
@@ -308,8 +309,10 @@ function WatchPage() {
   useEffect(() => {
     try {
       const rawOffset = localStorage.getItem(expOffsetKey);
-      const parsed = rawOffset ? Number.parseFloat(rawOffset) : 0;
-      setExpAudioOffset(Number.isFinite(parsed) ? Math.min(120, Math.max(-120, parsed)) : 0);
+      const parsed = rawOffset !== null ? Number.parseFloat(rawOffset) : DEFAULT_EXP_AUDIO_OFFSET;
+      setExpAudioOffset(
+        Number.isFinite(parsed) ? Math.min(120, Math.max(-120, parsed)) : DEFAULT_EXP_AUDIO_OFFSET,
+      );
       const rawAuto = localStorage.getItem("exp-audio-autofollow");
       if (rawAuto !== null) setExpAudioAutoFollow(rawAuto === "1");
     } catch {

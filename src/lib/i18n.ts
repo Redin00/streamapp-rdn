@@ -479,7 +479,7 @@ export const EN = {
   expAudio_syncNow: "Re-sync now",
   expAudio_disable: "Turn off",
   expAudio_offsetLabel: "Audio offset (seconds)",
-  expAudio_resetOffset: "Reset offset to 0s",
+  expAudio_resetOffset: "Reset offset to default (0.5s)",
 } as const;
 export const IT = {
   nav_browse: "Esplora",
@@ -911,6 +911,6 @@ export const IT = {
   expAudio_syncNow: "Riallinea ora",
   expAudio_disable: "Disattiva",
   expAudio_offsetLabel: "Offset audio (secondi)",
-  expAudio_resetOffset: "Azzera offset a 0s",
+  expAudio_resetOffset: "Ripristina offset predefinito (0.5s)",
 } as const;
 export type Translations = typeof EN;
