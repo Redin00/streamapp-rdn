@@ -457,6 +457,29 @@ export const EN = {
   stats_listsCount: "{count} custom lists",
   stats_inProgress: "In progress",
   stats_topGenres: "Top genres",
+  expAudio_toggleBtn: "ITA Audio (Exp.)",
+  expAudio_toggleTitle:
+    "Experimental: overlay Vixsrc Italian audio on muted BingeAPI video (not guaranteed)",
+  expAudio_title: "Vixsrc Italian Audio Overlay",
+  expAudio_badge: "Experimental · Not guaranteed",
+  expAudio_warning:
+    "Plays Vixsrc's Italian HLS audio track over muted BingeAPI video. Different releases can be out of sync or drift, and CORS/network limits may block the stream.",
+  expAudio_loading: "Loading Vixsrc audio...",
+  expAudio_ready: "Audio ready",
+  expAudio_hlsError:
+    "Could not load the Vixsrc audio stream directly (CORS, token expiry, or title unavailable).",
+  expAudio_fetchError: "No Vixsrc Italian audio source is available for this title.",
+  expAudio_autoplayBlocked:
+    "Browser blocked audio autoplay. Click to start the Italian audio track.",
+  expAudio_enableAudioBtn: "Enable audio",
+  expAudio_syncNow: "Sync now",
+  expAudio_disable: "Turn off",
+  expAudio_offsetLabel: "Audio offset (seconds)",
+  expAudio_resetOffset: "Reset offset to 0s",
+  expAudio_volumeLabel: "Italian audio volume",
+  expAudio_rate25to24: "Slow down for 25fps -> 23.976fps audio",
+  expAudio_rateNormal: "Normal speed (1.0x)",
+  expAudio_rate24to25: "Speed up for 23.976fps -> 25fps audio",
 } as const;
 export const IT = {
   nav_browse: "Esplora",
@@ -866,5 +889,28 @@ export const IT = {
   stats_listsCount: "{count} liste personalizzate",
   stats_inProgress: "In corso",
   stats_topGenres: "Generi più visti",
+  expAudio_toggleBtn: "Audio ITA (Sperim.)",
+  expAudio_toggleTitle:
+    "Sperimentale: sovrappone l'audio italiano di Vixsrc sul video BingeAPI muto (non garantito)",
+  expAudio_title: "Sovrapposizione Audio Italiano (Vixsrc)",
+  expAudio_badge: "Sperimentale · Non garantito",
+  expAudio_warning:
+    "Riproduce la traccia audio HLS italiana di Vixsrc sopra il video BingeAPI muto. Release diverse possono risultare fuori sincrono o andare fuori tempo; limiti CORS/rete possono bloccare il flusso.",
+  expAudio_loading: "Caricamento audio Vixsrc...",
+  expAudio_ready: "Audio pronto",
+  expAudio_hlsError:
+    "Impossibile caricare direttamente il flusso audio di Vixsrc (CORS, token scaduto o titolo non disponibile).",
+  expAudio_fetchError: "Nessuna sorgente audio italiana Vixsrc disponibile per questo titolo.",
+  expAudio_autoplayBlocked:
+    "Il browser ha bloccato l'autoplay audio. Clicca per avviare la traccia italiana.",
+  expAudio_enableAudioBtn: "Attiva audio",
+  expAudio_syncNow: "Sincronizza ora",
+  expAudio_disable: "Disattiva",
+  expAudio_offsetLabel: "Offset audio (secondi)",
+  expAudio_resetOffset: "Azzera offset a 0s",
+  expAudio_volumeLabel: "Volume audio italiano",
+  expAudio_rate25to24: "Rallenta per audio 25fps -> 23.976fps",
+  expAudio_rateNormal: "Velocità normale (1.0x)",
+  expAudio_rate24to25: "Accelera per audio 23.976fps -> 25fps",
 } as const;
 export type Translations = typeof EN;

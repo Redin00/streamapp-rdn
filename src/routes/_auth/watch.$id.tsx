@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
+  FlaskConical,
   Languages,
   Loader2,
   Maximize,
@@ -21,6 +22,7 @@ import { z } from "zod";
 
 import { HlsPlayer, type HlsPlayerHandle } from "@/components/HlsPlayer";
 import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
+import { ExperimentalAudioOverlay } from "@/components/ExperimentalAudioOverlay";
 import { WatchTogetherDialog } from "@/components/WatchTogetherDialog";
 import { ScrollableRow } from "@/components/ScrollableRow";
 import { Button } from "@/components/ui/button";
@@ -279,6 +281,103 @@ function WatchPage() {
   const playlistUrl =
     selectedProvider === "vixsrc" && !embedUrl ? (streamQuery.data?.playlistUrl ?? null) : null;
 
+  // --- Experimental Vixsrc Italian audio overlay for BingeAPI ---
+  const vixsrcEnabled = enabledProviders.some((p) => p.id === "vixsrc");
+  const [expAudioEnabled, setExpAudioEnabled] = useState(false);
+  const expAudioEnabledRef = useRef(false);
+  expAudioEnabledRef.current = expAudioEnabled;
+  const [expAudioOffset, setExpAudioOffset] = useState(0);
+  const [expAudioVolume, setExpAudioVolume] = useState(1);
+  const [expAudioRate, setExpAudioRate] = useState(1);
+  const [expAudioVideoTime, setExpAudioVideoTime] = useState(0);
+  const [expAudioSyncTick, setExpAudioSyncTick] = useState(0);
+  const expLastTimeUpdateAtRef = useRef(0);
+
+  const expOffsetKey = `exp-audio-offset:${id}:${activeSeason?.number ?? 0}:${activeEpisode?.number ?? 0}`;
+
+  useEffect(() => {
+    try {
+      const rawOffset = localStorage.getItem(expOffsetKey);
+      const parsed = rawOffset ? Number.parseFloat(rawOffset) : 0;
+      setExpAudioOffset(Number.isFinite(parsed) ? Math.min(120, Math.max(-120, parsed)) : 0);
+      const rawVol = localStorage.getItem("exp-audio-volume");
+      const parsedVol = rawVol ? Number.parseFloat(rawVol) : 1;
+      setExpAudioVolume(Number.isFinite(parsedVol) ? Math.min(1, Math.max(0, parsedVol)) : 1);
+    } catch {
+      // Ignore storage errors
+    }
+    setExpAudioRate(1);
+  }, [expOffsetKey]);
+
+  useEffect(() => {
+    if (selectedProvider !== "bingeapi" && expAudioEnabled) {
+      setExpAudioEnabled(false);
+    }
+  }, [selectedProvider, expAudioEnabled]);
+
+  const expVixsrcStreamQuery = useQuery({
+    queryKey: [
+      "exp-vixsrc-audio",
+      title?.tmdbId,
+      title?.type,
+      activeSeason?.number,
+      activeEpisode?.number,
+    ],
+    queryFn: () => {
+      if (!title?.tmdbId) return null;
+      return getStreamSource({
+        data: {
+          tmdbId: title.tmdbId,
+          type: title.type,
+          season: activeSeason?.number,
+          episode: activeEpisode?.number,
+          lang: "it",
+        },
+      });
+    },
+    enabled: Boolean(
+      expAudioEnabled && selectedProvider === "bingeapi" && vixsrcEnabled && title?.tmdbId,
+    ),
+    retry: 1,
+    staleTime: 10 * 60 * 1000,
+  });
+
+  const handleToggleExpAudio = useCallback(() => {
+    setExpAudioEnabled((prev) => {
+      const next = !prev;
+      if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, next ? "mute" : "unmute");
+      }
+      if (next) {
+        setExpAudioVideoTime(latestSecondsRef.current ?? 0);
+        setExpAudioSyncTick((tk) => tk + 1);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleExpOffsetChange = useCallback(
+    (nextOffset: number) => {
+      setExpAudioOffset(nextOffset);
+      try {
+        localStorage.setItem(expOffsetKey, String(nextOffset));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [expOffsetKey],
+  );
+
+  const handleExpVolumeChange = useCallback((nextVol: number) => {
+    const clamped = Math.min(1, Math.max(0, nextVol));
+    setExpAudioVolume(clamped);
+    try {
+      localStorage.setItem("exp-audio-volume", String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   // --- resume position ---
 
   const [marker, setMarker] = useState<number | null>(null);
@@ -289,6 +388,13 @@ function WatchPage() {
   const [hasPlayerTelemetry, setHasPlayerTelemetry] = useState(false);
   const hasTelemetryRef = useRef(false);
   const bingeReadyRef = useRef(false);
+
+  // Re-send mute command to BingeAPI whenever experimental overlay is active
+  useEffect(() => {
+    if (expAudioEnabled && selectedProvider === "bingeapi" && bingeReadyRef.current) {
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+    }
+  }, [expAudioEnabled, selectedProvider, hasPlayerTelemetry]);
   const activeProviderRef = useRef<PlayerProviderId>(selectedProvider);
   activeProviderRef.current = selectedProvider;
   const activeEmbedUrlRef = useRef<string | null>(embedUrl);
@@ -2161,6 +2267,12 @@ function WatchPage() {
           setHasPlayerTelemetry(true);
           setFallbackTimerRunning(false);
         }
+        if (
+          expAudioEnabledRef.current &&
+          (eventName === "play" || eventName === "duration" || eventName === "serverchange")
+        ) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+        }
         // Apply pending resume / room-join seek & autoplay reliably across BingeAPI startup
         // (keeps retrying up to 5 times / 15s until BingeAPI actually reports time near target,
         // and suppresses outgoing echoes so 00:00 never overwrites the room timestamp)
@@ -2240,6 +2352,12 @@ function WatchPage() {
           hasTelemetryRef.current = true;
           setHasPlayerTelemetry(true);
           setFallbackTimerRunning(false);
+        }
+        if (
+          expAudioEnabledRef.current &&
+          (eventName === "play" || eventName === "duration" || eventName === "serverchange")
+        ) {
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
         }
         if (seconds !== null) {
           setDisplaySeconds(Math.floor(seconds));
@@ -2420,6 +2538,10 @@ function WatchPage() {
         if (seconds !== null && Number.isFinite(seconds) && seconds >= 0) {
           pendingSeekEventAtRef.current = 0;
           scheduleLocalSeekBroadcast(seconds);
+          if (expAudioEnabledRef.current) {
+            setExpAudioVideoTime(seconds);
+            setExpAudioSyncTick((tk) => tk + 1);
+          }
         } else {
           // Do NOT broadcast latestSecondsRef (that is the old pre-seek timestamp);
           // wait for the upcoming timeupdate carrying the true post-seek currentTime.
@@ -2462,6 +2584,10 @@ function WatchPage() {
         }
 
         scheduleDebouncedPause(curSec);
+        if (expAudioEnabledRef.current) {
+          setExpAudioVideoTime(curSec);
+          setExpAudioSyncTick((tk) => tk + 1);
+        }
         return;
       }
 
@@ -2504,6 +2630,14 @@ function WatchPage() {
 
         if (seconds !== null && Date.now() - lastRemoteReloadRef.current >= REMOTE_SUPPRESS_MS) {
           latestSecondsRef.current = seconds;
+        }
+        if (expAudioEnabledRef.current) {
+          if (seconds !== null && Number.isFinite(seconds) && seconds >= 0) {
+            setExpAudioVideoTime(seconds);
+          } else if (latestSecondsRef.current !== null) {
+            setExpAudioVideoTime(latestSecondsRef.current);
+          }
+          setExpAudioSyncTick((tk) => tk + 1);
         }
 
         // Only broadcast PLAY if the room was actually paused (avoid echo during scrub/buffering)
@@ -2555,6 +2689,11 @@ function WatchPage() {
         const prevSec = latestSecondsRef.current;
         latestSecondsRef.current = seconds;
         persistMarkerRef.current(seconds, false);
+        if (expAudioEnabledRef.current && Date.now() - expLastTimeUpdateAtRef.current >= 500) {
+          expLastTimeUpdateAtRef.current = Date.now();
+          setExpAudioVideoTime(seconds);
+          setExpAudioSyncTick((tk) => tk + 1);
+        }
 
         const p = partyRef.current;
         const hasPendingSeekEvent =
@@ -2681,6 +2820,24 @@ function WatchPage() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {selectedProvider === "bingeapi" && vixsrcEnabled && title?.tmdbId ? (
+            <Button
+              type="button"
+              variant={expAudioEnabled ? "default" : "outline"}
+              size="sm"
+              onClick={handleToggleExpAudio}
+              title={t("expAudio_toggleTitle")}
+              className={`gap-1.5 text-xs font-medium ${
+                expAudioEnabled
+                  ? "border-amber-500/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
+                  : ""
+              }`}
+            >
+              <FlaskConical className="size-3.5" />
+              <span>{t("expAudio_toggleBtn")}</span>
+            </Button>
+          ) : null}
 
           <Button
             variant="outline"
@@ -3192,6 +3349,41 @@ function WatchPage() {
                 {bingeServerName ? ` · ${bingeServerName}` : ""}
               </span>
             </p>
+          ) : null}
+
+          {expAudioEnabled && selectedProvider === "bingeapi" ? (
+            <ExperimentalAudioOverlay
+              playlistUrl={expVixsrcStreamQuery.data?.playlistUrl ?? null}
+              loading={expVixsrcStreamQuery.isLoading || expVixsrcStreamQuery.isFetching}
+              fetchError={
+                expVixsrcStreamQuery.isError ||
+                (expVixsrcStreamQuery.isFetched && !expVixsrcStreamQuery.data?.playlistUrl)
+                  ? t("expAudio_fetchError")
+                  : null
+              }
+              videoTime={expAudioVideoTime}
+              isPlaying={isLocalPlaying && !isPausedByRemote && !isEnded}
+              syncTick={expAudioSyncTick}
+              offsetSeconds={expAudioOffset}
+              volume={expAudioVolume}
+              playbackRate={expAudioRate}
+              onOffsetChange={handleExpOffsetChange}
+              onVolumeChange={handleExpVolumeChange}
+              onPlaybackRateChange={setExpAudioRate}
+              onRequestSync={() => {
+                setExpAudioVideoTime(latestSecondsRef.current ?? 0);
+                setExpAudioSyncTick((tk) => tk + 1);
+                if (bingeReadyRef.current) {
+                  sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+                }
+              }}
+              onDisable={() => {
+                setExpAudioEnabled(false);
+                if (bingeReadyRef.current) {
+                  sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "unmute");
+                }
+              }}
+            />
           ) : null}
         </div>
       ) : (
