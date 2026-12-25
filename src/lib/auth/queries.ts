@@ -1,7 +1,14 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import { getViewer } from "../auth.functions";
-import { getHistory, getLibrary } from "../library.functions";
+import {
+  getCustomLists,
+  getHistory,
+  getLibrary,
+  getProfileStats,
+  getUpcoming,
+  getWatchedEpisodes,
+} from "../library.functions";
 
 /**
  * `staleTime: Infinity` because the viewer only changes on sign-in and sign-out,
@@ -23,3 +30,25 @@ export const historyQuery = queryOptions({
   queryKey: ["history"],
   queryFn: () => getHistory(),
 });
+
+export const watchedQuery = queryOptions({
+  queryKey: ["watched"],
+  queryFn: () => getWatchedEpisodes({ data: {} }),
+});
+
+export const customListsQuery = queryOptions({
+  queryKey: ["custom-lists"],
+  queryFn: () => getCustomLists(),
+});
+
+export const profileStatsQuery = queryOptions({
+  queryKey: ["profile-stats"],
+  queryFn: () => getProfileStats(),
+});
+
+export const upcomingQuery = (lang: "it" | "en") =>
+  queryOptions({
+    queryKey: ["upcoming", lang],
+    queryFn: () => getUpcoming({ data: { lang } }),
+    staleTime: 5 * 60_000,
+  });

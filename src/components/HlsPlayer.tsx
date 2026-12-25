@@ -24,12 +24,24 @@ export interface HlsPlayerProps {
   onPause?: (seconds: number) => void;
   /** Called when local playback position is sought. */
   onSeek?: (seconds: number) => void;
+  /** Called when playback reaches the end of the video. */
+  onEnded?: () => void;
   /** Seconds to seek to once the media is ready and playing. Pass `undefined` to skip. */
   initialSeconds?: number | undefined;
 }
 
 export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function HlsPlayer(
-  { src, title, onFatal, onTimeUpdate, onPlay, onPause, onSeek, initialSeconds }: HlsPlayerProps,
+  {
+    src,
+    title,
+    onFatal,
+    onTimeUpdate,
+    onPlay,
+    onPause,
+    onSeek,
+    onEnded,
+    initialSeconds,
+  }: HlsPlayerProps,
   ref,
 ) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -38,6 +50,7 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
   const onPlayRef = useRef(onPlay);
   const onPauseRef = useRef(onPause);
   const onSeekRef = useRef(onSeek);
+  const onEndedRef = useRef(onEnded);
   const initialSecondsRef = useRef(initialSeconds);
   const pendingSeekRef = useRef<number | null>(null);
   const suppressEventsUntilRef = useRef<number>(0);
@@ -61,6 +74,10 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
   useEffect(() => {
     onSeekRef.current = onSeek;
   }, [onSeek]);
+
+  useEffect(() => {
+    onEndedRef.current = onEnded;
+  }, [onEnded]);
 
   useEffect(() => {
     initialSecondsRef.current = initialSeconds;
@@ -264,7 +281,10 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       if (Date.now() < suppressEventsUntilRef.current) return;
       onSeekRef.current?.(video.currentTime);
     };
-    endedHandler = () => onTimeUpdateRef.current?.(0);
+    endedHandler = () => {
+      onTimeUpdateRef.current?.(0);
+      onEndedRef.current?.();
+    };
 
     video.addEventListener("timeupdate", timeHandler);
     video.addEventListener("play", playHandler);
@@ -291,5 +311,14 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
     };
   }, [src]);
 
-  return <video ref={videoRef} controls playsInline preload="metadata" className="size-full" title={title} />;
+  return (
+    <video
+      ref={videoRef}
+      controls
+      playsInline
+      preload="metadata"
+      className="size-full"
+      title={title}
+    />
+  );
 });

@@ -1,20 +1,68 @@
 import { Link, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { queryOptions, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, Clock, Play, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Circle,
+  Clock,
+  Eye,
+  Film,
+  ListPlus,
+  Play,
+  Plus,
+  Star,
+  Trash2,
+  User,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { z } from "zod";
 import { useTranslation } from "@/lib/i18n-hook";
 
-import { historyQuery, libraryQuery } from "@/lib/auth/queries";
 import {
+  customListsQuery,
+  historyQuery,
+  libraryQuery,
+  profileStatsQuery,
+  watchedQuery,
+} from "@/lib/auth/queries";
+import {
+  addToCustomList,
   addToLibrary,
+  createCustomList,
+  formatWatchPosition,
+  markWatched,
+  removeFromCustomList,
   removeFromLibrary,
   removeWatchMarker,
-  formatWatchPosition,
+  setSeasonWatched,
+  unmarkWatched,
 } from "@/lib/library.functions";
 import { ScrollableRow } from "@/components/ScrollableRow";
+import { TitleCard } from "@/components/TitleCard";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { sanitizeBackTarget } from "@/lib/navigation";
 import { getTitle } from "@/lib/streaming.functions";
+
+function toYoutubeEmbedUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+    let videoId: string | null = null;
+    if (host === "youtube.com" || host === "m.youtube.com") {
+      videoId = parsed.searchParams.get("v");
+    } else if (host === "youtu.be") {
+      videoId = parsed.pathname.slice(1).split("/")[0] || null;
+    }
+    if (!videoId || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) return null;
+    return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1`;
+  } catch {
+    return null;
+  }
+}
 
 const titleSearchSchema = z.object({
   from: z.string().max(500).optional(),
@@ -39,6 +87,8 @@ export const Route = createFileRoute("/_auth/title/$id")({
       context.queryClient.ensureQueryData(titleQuery(params.id, lang)),
       context.queryClient.ensureQueryData(libraryQuery),
       context.queryClient.ensureQueryData(historyQuery),
+      context.queryClient.ensureQueryData(watchedQuery),
+      context.queryClient.ensureQueryData(customListsQuery),
     ]);
     if (!title) throw notFound();
     return { name: title.name, plot: title.plot };
@@ -76,13 +126,41 @@ function TitlePage() {
   const { data } = useSuspenseQuery(titleQuery(id, locale));
   const { data: library } = useSuspenseQuery(libraryQuery);
   const { data: history } = useSuspenseQuery(historyQuery);
+  const { data: watchedList } = useSuspenseQuery(watchedQuery);
+  const { data: customLists } = useSuspenseQuery(customListsQuery);
   const [season, setSeason] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [listBusy, setListBusy] = useState(false);
+  const [watchedBusy, setWatchedBusy] = useState<string | null>(null);
+
+  const titleSlug = data?.slug ?? "";
+  const watchedSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of watchedList ?? []) {
+      if (item.slug === titleSlug) {
+        set.add(`${item.season}:${item.episode}`);
+      }
+    }
+    return set;
+  }, [watchedList, titleSlug]);
+
   if (!data) return null;
 
   const title = data;
+  const trailerEmbedUrl = toYoutubeEmbedUrl(data.trailerUrl);
+  const collectionParts = data.collection?.parts ?? [];
+  const recommendations = data.recommendations ?? [];
+  const castPeople = data.castPeople ?? [];
+  const directors = data.directors ?? [];
   const saved = library?.some((item) => item.slug === title.slug) ?? false;
+  const movieWatched = title.type === "movie" && watchedSet.has("0:0");
+  const listsContainingCount =
+    customLists?.filter((list) => list.items.some((i) => i.slug === title.slug)).length ?? 0;
+  const currentTitlePath = `/title/${id}${safeFrom ? `?from=${encodeURIComponent(safeFrom)}` : ""}`;
 
   // Entries in the watch history for this title (any season/episode).
   const myHistory = history?.filter((h) => h.slug === title.slug && h.marker > 0) ?? [];
@@ -100,10 +178,108 @@ function TitlePage() {
         return;
       }
       void queryClient.invalidateQueries({ queryKey: libraryQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
     } catch (e) {
       setBusy(false);
       setError(String(e));
     }
+  }
+
+  async function toggleWatchedItem(sNum: number, epNum: number, durationMinutes: number) {
+    const key = `${sNum}:${epNum}`;
+    const already = watchedSet.has(key);
+    setWatchedBusy(key);
+    setError(null);
+    try {
+      const result = already
+        ? await unmarkWatched({ data: { slug: title.slug, season: sNum, episode: epNum } })
+        : await markWatched({
+            data: { slug: title.slug, season: sNum, episode: epNum, durationMinutes },
+          });
+      setWatchedBusy(null);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+    } catch (e) {
+      setWatchedBusy(null);
+      setError(String(e));
+    }
+  }
+
+  async function toggleSeasonWatched(sNum: number, eps: { number: number; duration: number }[]) {
+    if (eps.length === 0) return;
+    const allDone = eps.every((ep) => watchedSet.has(`${sNum}:${ep.number}`));
+    const durations = eps.map((ep) => ep.duration).filter((d) => d > 0);
+    const avgDuration =
+      durations.length > 0
+        ? Math.round(durations.reduce((acc, v) => acc + v, 0) / durations.length)
+        : Math.round(title.runtime || 0);
+    setWatchedBusy(`season:${sNum}`);
+    setError(null);
+    try {
+      const result = await setSeasonWatched({
+        data: {
+          slug: title.slug,
+          season: sNum,
+          episodes: eps.map((ep) => ep.number),
+          watched: !allDone,
+          durationMinutes: avgDuration,
+        },
+      });
+      setWatchedBusy(null);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+    } catch (e) {
+      setWatchedBusy(null);
+      setError(String(e));
+    }
+  }
+
+  async function toggleInCustomList(listId: number, inList: boolean) {
+    setListBusy(true);
+    setError(null);
+    const result = inList
+      ? await removeFromCustomList({ data: { listId, slug: title.slug } })
+      : await addToCustomList({ data: { listId, slug: title.slug, title } });
+    setListBusy(false);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: customListsQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+  }
+
+  async function handleCreateListAndAdd(ev: React.FormEvent) {
+    ev.preventDefault();
+    const trimmed = newListName.trim();
+    if (!trimmed) return;
+    setListBusy(true);
+    setError(null);
+    const created = await createCustomList({ data: { name: trimmed, description: "" } });
+    if (!created.ok) {
+      setListBusy(false);
+      setError(created.message);
+      return;
+    }
+    const added = await addToCustomList({
+      data: { listId: created.data.id, slug: title.slug, title },
+    });
+    setListBusy(false);
+    if (!added.ok) {
+      setError(added.message);
+    } else {
+      setNewListName("");
+    }
+    void queryClient.invalidateQueries({ queryKey: customListsQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
   }
 
   async function removeProgress(season: number, episode: number) {
@@ -135,6 +311,16 @@ function TitlePage() {
   }
 
   const current = data.seasons.find((s) => s.number === season);
+  const currentEpisodes = current?.episodes ?? [];
+  const seasonWatchedCount = currentEpisodes.filter((ep) =>
+    watchedSet.has(`${season}:${ep.number}`),
+  ).length;
+  const allSeasonWatched =
+    currentEpisodes.length > 0 && seasonWatchedCount === currentEpisodes.length;
+  const seasonProgressPct =
+    currentEpisodes.length > 0
+      ? Math.round((seasonWatchedCount / currentEpisodes.length) * 100)
+      : 0;
 
   return (
     <div className="space-y-6">
@@ -170,7 +356,7 @@ function TitlePage() {
             <h1 className="font-display text-4xl font-semibold text-foreground">{data.name}</h1>
             <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
               <span className="flex items-center gap-1 text-primary">
-                <span className="size-4 fill-current" />
+                <Star className="size-4 fill-current" />
                 {data.score.toFixed(1)}
               </span>
               <span>{data.year}</span>
@@ -208,6 +394,44 @@ function TitlePage() {
                 {saved ? <Check className="size-4" /> : <Plus className="size-4" />}
                 {saved ? t("title_inLibrary") : t("title_addToLibrary")}
               </button>
+              <button
+                type="button"
+                onClick={() => setListsOpen(true)}
+                className="inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-4 py-2 text-sm font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60"
+              >
+                <ListPlus className="size-4" />
+                <span>{t("lists_addToList")}</span>
+                {listsContainingCount > 0 ? (
+                  <span className="rounded-full bg-primary/20 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                    {listsContainingCount}
+                  </span>
+                ) : null}
+              </button>
+              {data.type === "movie" ? (
+                <button
+                  type="button"
+                  onClick={() => void toggleWatchedItem(0, 0, Math.round(data.runtime || 0))}
+                  disabled={watchedBusy === "0:0"}
+                  className={`inline-flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium backdrop-blur transition-colors disabled:opacity-60 ${
+                    movieWatched
+                      ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/20"
+                      : "border-border bg-background/70 text-foreground hover:border-primary/60"
+                  }`}
+                >
+                  {movieWatched ? <CheckCircle2 className="size-4" /> : <Eye className="size-4" />}
+                  {movieWatched ? t("watched_marked") : t("watched_markMovie")}
+                </button>
+              ) : null}
+              {trailerEmbedUrl ? (
+                <button
+                  type="button"
+                  onClick={() => setTrailerOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-4 py-2 text-sm font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60"
+                >
+                  <Film className="size-4" />
+                  {t("title_trailer")}
+                </button>
+              ) : null}
             </div>
             {error ? <p className="text-xs text-destructive">{error}</p> : null}
           </div>
@@ -282,19 +506,80 @@ function TitlePage() {
           <h2 className="font-display text-lg font-semibold text-foreground">
             {t("title_details")}
           </h2>
-          <dl className="space-y-2 text-sm">
+          <dl className="space-y-3 text-sm">
             <div className="flex justify-between border-b border-border pb-2">
               <dt className="text-muted-foreground">{t("title_type")}</dt>
               <dd>{data.type === "tv" ? t("dashboard_series") : t("dashboard_films")}</dd>
             </div>
-            <div className="flex justify-between border-b border-border pb-2">
+            <div className="flex justify-between gap-4 border-b border-border pb-2">
               <dt className="text-muted-foreground">{t("title_genres")}</dt>
-              <dd>{data.genres.join(", ")}</dd>
+              <dd className="text-right">{data.genres.join(", ")}</dd>
             </div>
-            <div className="flex justify-between">
+            {directors.length > 0 ? (
+              <div className="space-y-1.5 border-b border-border pb-2">
+                <dt className="text-muted-foreground">
+                  {data.type === "tv" ? t("title_creator") : t("title_director")}
+                </dt>
+                <dd className="flex flex-wrap gap-1.5">
+                  {directors.map((person) => (
+                    <Link
+                      key={person.id}
+                      to="/person/$id"
+                      params={{ id: String(person.id) }}
+                      search={{ from: currentTitlePath }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground transition-colors hover:border-primary/60 hover:text-primary"
+                    >
+                      {person.profileUrl ? (
+                        <img
+                          src={person.profileUrl}
+                          alt={person.name}
+                          loading="lazy"
+                          className="size-5 rounded-full object-cover"
+                        />
+                      ) : (
+                        <User className="size-3.5 text-muted-foreground" />
+                      )}
+                      <span>{person.name}</span>
+                    </Link>
+                  ))}
+                </dd>
+              </div>
+            ) : null}
+            <div className="space-y-1.5">
               <dt className="text-muted-foreground">{t("title_cast")}</dt>
-              <dd className="text-right">
-                {data.cast.length > 0 ? data.cast.join(", ") : t("title_castUnavailable")}
+              <dd>
+                {castPeople.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {castPeople.map((person) => (
+                      <Link
+                        key={person.id}
+                        to="/person/$id"
+                        params={{ id: String(person.id) }}
+                        search={{ from: currentTitlePath }}
+                        title={
+                          person.character ? `${person.name} — ${person.character}` : person.name
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-card-foreground transition-colors hover:border-primary/60 hover:text-primary"
+                      >
+                        {person.profileUrl ? (
+                          <img
+                            src={person.profileUrl}
+                            alt={person.name}
+                            loading="lazy"
+                            className="size-5 rounded-full object-cover"
+                          />
+                        ) : (
+                          <User className="size-3.5 text-muted-foreground" />
+                        )}
+                        <span>{person.name}</span>
+                      </Link>
+                    ))}
+                  </div>
+                ) : (
+                  <span>
+                    {data.cast.length > 0 ? data.cast.join(", ") : t("title_castUnavailable")}
+                  </span>
+                )}
               </dd>
             </div>
           </dl>
@@ -303,49 +588,232 @@ function TitlePage() {
 
       {data.seasons.length > 0 ? (
         <section className="space-y-4">
-          <ScrollableRow>
-            {data.seasons.map((s) => (
-              <button
-                key={s.number}
-                onClick={() => setSeason(s.number)}
-                className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
-                  season === s.number
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border text-muted-foreground hover:border-primary/50"
-                }`}
-              >
-                {s.name}
-              </button>
-            ))}
-          </ScrollableRow>
-          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-            {(current?.episodes ?? []).map((ep) => (
-              <li key={ep.id}>
-                <Link
-                  to="/watch/$id"
-                  params={{ id }}
-                  search={{
-                    s: season,
-                    e: ep.number,
-                    ...(safeFrom ? { from: safeFrom } : {}),
-                  }}
-                  className="group flex gap-4 p-4 hover:bg-muted/50"
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <ScrollableRow>
+              {data.seasons.map((s) => (
+                <button
+                  key={s.number}
+                  type="button"
+                  onClick={() => setSeason(s.number)}
+                  className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
+                    season === s.number
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border text-muted-foreground hover:border-primary/50"
+                  }`}
                 >
-                  <span className="w-8 shrink-0 font-display text-lg text-muted-foreground">
-                    {ep.number}
+                  {s.name}
+                </button>
+              ))}
+            </ScrollableRow>
+
+            {currentEpisodes.length > 0 ? (
+              <div className="flex shrink-0 items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {t("title_seasonWatchedProgress", {
+                      watched: seasonWatchedCount,
+                      total: currentEpisodes.length,
+                    })}
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-card-foreground">{ep.name}</p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {ep.plot} - {ep.duration} min
-                    </p>
+                  <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${seasonProgressPct}%` }}
+                    />
                   </div>
-                  <Play className="size-4 shrink-0 self-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-                </Link>
-              </li>
-            ))}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={watchedBusy === `season:${season}`}
+                  onClick={() => void toggleSeasonWatched(season, currentEpisodes)}
+                  className="h-7 gap-1.5 px-2.5 text-xs"
+                >
+                  <CheckCircle2 className="size-3.5" />
+                  {allSeasonWatched ? t("watched_unmarkSeason") : t("watched_markSeason")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+          <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {currentEpisodes.map((ep) => {
+              const epKey = `${season}:${ep.number}`;
+              const isEpWatched = watchedSet.has(epKey);
+              return (
+                <li key={ep.id} className="flex items-center hover:bg-muted/50">
+                  <Link
+                    to="/watch/$id"
+                    params={{ id }}
+                    search={{
+                      s: season,
+                      e: ep.number,
+                      ...(safeFrom ? { from: safeFrom } : {}),
+                    }}
+                    className={`group flex min-w-0 flex-1 gap-4 p-4 ${
+                      isEpWatched ? "opacity-75" : ""
+                    }`}
+                  >
+                    <span className="w-8 shrink-0 font-display text-lg text-muted-foreground">
+                      {ep.number}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-card-foreground">{ep.name}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {ep.plot} - {ep.duration} min
+                      </p>
+                    </div>
+                    <Play className="size-4 shrink-0 self-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={watchedBusy === epKey}
+                    onClick={() =>
+                      void toggleWatchedItem(
+                        season,
+                        ep.number,
+                        Math.round(ep.duration || data.runtime || 0),
+                      )
+                    }
+                    title={isEpWatched ? t("watched_unmarkEpisode") : t("watched_markEpisode")}
+                    aria-label={isEpWatched ? t("watched_unmarkEpisode") : t("watched_markEpisode")}
+                    className={`mr-3 flex size-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${
+                      isEpWatched
+                        ? "text-emerald-400 hover:bg-emerald-500/10"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    {isEpWatched ? (
+                      <CheckCircle2 className="size-5" />
+                    ) : (
+                      <Circle className="size-5" />
+                    )}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </section>
+      ) : null}
+
+      {data.collection && collectionParts.length > 1 ? (
+        <section className="space-y-4">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-display text-xl font-semibold text-foreground">
+              {data.collection.name}
+            </h2>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {t("title_collectionParts", { count: collectionParts.length })}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+            {collectionParts.map((part) => (
+              <TitleCard
+                key={part.id}
+                title={part}
+                badge={part.id === data.id ? t("title_current") : undefined}
+                backTo={safeFrom}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {recommendations.length > 0 ? (
+        <section className="space-y-4">
+          <h2 className="font-display text-xl font-semibold text-foreground">
+            {t("title_recommended")}
+          </h2>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            {recommendations.map((rec) => (
+              <TitleCard key={`${rec.type}-${rec.id}`} title={rec} backTo={safeFrom} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <Dialog open={listsOpen} onOpenChange={setListsOpen}>
+        <DialogContent className="max-w-md border-border bg-card">
+          <DialogHeader>
+            <DialogTitle>{t("lists_addToList")}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            {customLists && customLists.length > 0 ? (
+              <ul className="max-h-60 space-y-1.5 overflow-y-auto">
+                {customLists.map((list) => {
+                  const inList = list.items.some((item) => item.slug === title.slug);
+                  return (
+                    <li key={list.id}>
+                      <button
+                        type="button"
+                        disabled={listBusy}
+                        onClick={() => void toggleInCustomList(list.id, inList)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:opacity-60 ${
+                          inList
+                            ? "border-primary/60 bg-primary/10 text-foreground"
+                            : "border-border text-card-foreground hover:border-primary/40"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium">{list.name}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {t("lists_itemsCount", { count: list.items.length })}
+                          </p>
+                        </div>
+                        {inList ? (
+                          <CheckCircle2 className="size-4 shrink-0 text-primary" />
+                        ) : (
+                          <Plus className="size-4 shrink-0 text-muted-foreground" />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t("lists_emptyDialog")}</p>
+            )}
+
+            <form
+              onSubmit={(ev) => void handleCreateListAndAdd(ev)}
+              className="flex items-center gap-2 border-t border-border pt-3"
+            >
+              <Input
+                value={newListName}
+                onChange={(ev) => setNewListName(ev.target.value)}
+                placeholder={t("lists_newNamePlaceholder")}
+                maxLength={80}
+                className="h-9 flex-1 text-sm"
+              />
+              <Button type="submit" size="sm" disabled={listBusy || !newListName.trim()}>
+                {t("lists_createAndAdd")}
+              </Button>
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {trailerEmbedUrl ? (
+        <Dialog open={trailerOpen} onOpenChange={setTrailerOpen}>
+          <DialogContent className="max-w-4xl border-border bg-card p-4 sm:p-6">
+            <DialogHeader>
+              <DialogTitle>
+                {data.name} — {t("title_trailer")}
+              </DialogTitle>
+            </DialogHeader>
+            {trailerOpen ? (
+              <div className="aspect-video w-full overflow-hidden rounded-lg bg-black">
+                <iframe
+                  src={trailerEmbedUrl}
+                  title={`${data.name} trailer`}
+                  className="size-full"
+                  allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                />
+              </div>
+            ) : null}
+          </DialogContent>
+        </Dialog>
       ) : null}
     </div>
   );

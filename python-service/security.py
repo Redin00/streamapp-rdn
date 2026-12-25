@@ -23,7 +23,7 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, Mapping, Optional, Tuple
 from urllib.parse import unquote, unquote_plus, urlparse
 
 from fastapi import HTTPException, Request, Response
@@ -337,6 +337,84 @@ def sanitize_avatar_url(avatar: Optional[str]) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 
 
+MAX_TRACKED_KEYS = 10_000
+
+
+def _normalize_ip(raw: Optional[str]) -> Optional[str]:
+    """Validate and canonicalize an IP string, stripping IPv4-mapped IPv6 prefixes."""
+    if not raw or not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if not val or len(val) > 64 or CONTROL_CHARS_RE.search(val):
+        return None
+    if val.lower().startswith("::ffff:"):
+        val = val[7:]
+    try:
+        ip = ipaddress.ip_address(val)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def _pick_xff_ip(xff: str) -> Optional[str]:
+    """Pick rightmost global IP from X-Forwarded-For, falling back to rightmost valid IP."""
+    parsed: list[Tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address]] = []
+    for part in xff.split(","):
+        norm = _normalize_ip(part)
+        if not norm:
+            continue
+        parsed.append((norm, ipaddress.ip_address(norm)))
+    if not parsed:
+        return None
+    for norm, ip in reversed(parsed):
+        if (
+            ip.is_global
+            and not ip.is_private
+            and not ip.is_loopback
+            and not ip.is_link_local
+            and not ip.is_reserved
+            and not ip.is_multicast
+            and not ip.is_unspecified
+        ):
+            return norm
+    return parsed[-1][0]
+
+
+def extract_client_ip(client_host: str, headers: Mapping[str, str]) -> str:
+    """Resolve client IP safely, trusting proxy headers only from trusted proxies."""
+    raw_host = (client_host or "unknown").strip()
+    norm_host = _normalize_ip(raw_host)
+    canonical_host = norm_host if norm_host is not None else raw_host[:64]
+
+    trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or canonical_host in (
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    )
+    if trust_proxy:
+        # Case-insensitive lookup (Starlette Headers supports it; plain dicts are lowercased)
+        def _hdr(name: str) -> Optional[str]:
+            val = headers.get(name)
+            if val is not None:
+                return val
+            return headers.get(name.lower())
+
+        cf_ip = _normalize_ip(_hdr("cf-connecting-ip"))
+        if cf_ip:
+            return cf_ip
+        xri = _normalize_ip(_hdr("x-real-ip"))
+        if xri:
+            return xri
+        xff = _hdr("x-forwarded-for")
+        if xff:
+            picked = _pick_xff_ip(xff)
+            if picked:
+                return picked
+    return canonical_host
+
+
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter keyed by (bucket, client_ip)."""
 
@@ -354,21 +432,24 @@ class SlidingWindowRateLimiter:
 
     def get_client_ip(self, request: Request) -> str:
         client_host = request.client.host if request.client else "unknown"
-        trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or client_host in (
-            "127.0.0.1",
-            "::1",
-            "localhost",
-        )
-        if trust_proxy:
-            xff = request.headers.get("x-forwarded-for")
-            if xff:
-                first_ip = xff.split(",")[0].strip()
-                if first_ip:
-                    return first_ip[:64]
-            xri = request.headers.get("x-real-ip")
-            if xri:
-                return xri.strip()[:64]
-        return client_host[:64]
+        return extract_client_ip(client_host, request.headers)
+
+    def _evict_if_needed(self, now_mono: float) -> None:
+        if len(self._hits) < MAX_TRACKED_KEYS:
+            return
+        stale_keys = [
+            k for k, dq in self._hits.items() if not dq or dq[-1] < now_mono - 600.0
+        ]
+        for k in stale_keys:
+            del self._hits[k]
+        if len(self._hits) >= MAX_TRACKED_KEYS:
+            drop_count = max(1, len(self._hits) // 5)
+            oldest = sorted(
+                self._hits.items(),
+                key=lambda kv: kv[1][-1] if kv[1] else 0.0,
+            )[:drop_count]
+            for k, _ in oldest:
+                del self._hits[k]
 
     def check(
         self,
@@ -394,6 +475,8 @@ class SlidingWindowRateLimiter:
                 ]
                 for k in stale_keys:
                     del self._hits[k]
+            if key not in self._hits:
+                self._evict_if_needed(now_mono)
 
             dq = self._hits[key]
             while dq and dq[0] <= cutoff:
@@ -475,7 +558,7 @@ XSS_RE = re.compile(
     r"|\bjavascript\s*:"
     r"|\bvbscript\s*:"
     r"|data\s*:\s*text/html"
-    r"|\bon(?:error|load|mouseover|focus|click|animationstart)\s*="
+    r"|\bon(?:abort|afterprint|animation(?:end|iteration|start)|auxclick|before(?:input|print|unload)|blur|canplay|change|click|contextmenu|copy|cut|dblclick|drag(?:end|enter|leave|over|start)?|drop|ended|error|focus(?:in|out)?|formdata|hashchange|input|invalid|key(?:down|press|up)|load(?:eddata|edmetadata|start)?|message|mouse(?:down|enter|leave|move|out|over|up)|page(?:hide|show)|paste|play|pointer(?:down|enter|leave|move|out|over|up)|popstate|progress|ratechange|reset|resize|scroll|search|select|submit|toggle|touch(?:cancel|end|move|start)|transitionend|unload|wheel)\s*="
     r"|<\s*(?:iframe|object|embed|svg|math|base|meta)\b[^>]*[=\s/]"
     r")",
     re.IGNORECASE,
@@ -539,8 +622,8 @@ class WAFEngine:
             self._strikes.clear()
             self._bans.clear()
 
-    def _cleanup(self, now_mono: float) -> None:
-        if now_mono - self._last_cleanup < 120.0:
+    def _cleanup(self, now_mono: float, *, force: bool = False) -> None:
+        if not force and now_mono - self._last_cleanup < 120.0:
             return
         self._last_cleanup = now_mono
         expired_bans = [ip for ip, until in self._bans.items() if until <= now_mono]
@@ -555,6 +638,25 @@ class WAFEngine:
                 stale_ips.append(ip)
         for ip in stale_ips:
             del self._strikes[ip]
+
+    def _evict_strikes_if_needed(self) -> None:
+        if len(self._strikes) < MAX_TRACKED_KEYS:
+            return
+        drop_count = max(1, len(self._strikes) // 5)
+        oldest = sorted(
+            self._strikes.items(),
+            key=lambda kv: kv[1][-1] if kv[1] else 0.0,
+        )[:drop_count]
+        for ip, _ in oldest:
+            del self._strikes[ip]
+
+    def _evict_bans_if_needed(self) -> None:
+        if len(self._bans) < MAX_TRACKED_KEYS:
+            return
+        drop_count = max(1, len(self._bans) // 5)
+        oldest = sorted(self._bans.items(), key=lambda kv: kv[1])[:drop_count]
+        for ip, _ in oldest:
+            del self._bans[ip]
 
     def get_ban_remaining(self, client_ip: str) -> Optional[int]:
         now_mono = time.monotonic()
@@ -576,13 +678,20 @@ class WAFEngine:
         ban_secs = self.ban_seconds()
         banned_now = False
         with self._lock:
-            self._cleanup(now_mono)
+            force_clean = (
+                len(self._strikes) >= MAX_TRACKED_KEYS or len(self._bans) >= MAX_TRACKED_KEYS
+            )
+            self._cleanup(now_mono, force=force_clean)
+            if client_ip not in self._strikes:
+                self._evict_strikes_if_needed()
             dq = self._strikes[client_ip]
             while dq and dq[0] <= cutoff:
                 dq.popleft()
             dq.append(now_mono)
             strike_count = len(dq)
             if strike_count >= threshold:
+                if client_ip not in self._bans:
+                    self._evict_bans_if_needed()
                 self._bans[client_ip] = now_mono + ban_secs
                 dq.clear()
                 banned_now = True
@@ -630,21 +739,7 @@ def _extract_scope_headers(scope: Dict[str, Any]) -> Dict[str, str]:
 def _extract_scope_client_ip(scope: Dict[str, Any], headers: Dict[str, str]) -> str:
     client = scope.get("client")
     client_host = str(client[0]) if client and client[0] else "unknown"
-    trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or client_host in (
-        "127.0.0.1",
-        "::1",
-        "localhost",
-    )
-    if trust_proxy:
-        xff = headers.get("x-forwarded-for")
-        if xff:
-            first_ip = xff.split(",")[0].strip()
-            if first_ip:
-                return first_ip[:64]
-        xri = headers.get("x-real-ip")
-        if xri:
-            return xri.strip()[:64]
-    return client_host[:64]
+    return extract_client_ip(client_host, headers)
 
 
 def _allowed_ws_origins() -> Optional[set[str]]:
@@ -775,6 +870,27 @@ class WAFMiddleware:
                     return
 
         if method not in ("POST", "PUT", "PATCH"):
+            if method == "DELETE":
+                cl_header = headers.get("content-length")
+                if cl_header is not None:
+                    try:
+                        cl_val = int(cl_header.strip())
+                    except ValueError:
+                        waf_engine.record_strike(client_ip, "invalid-content-length", path)
+                        await _send_json_block(
+                            send, 400, "Invalid Content-Length", "invalid-content-length"
+                        )
+                        return
+                    if cl_val < 0:
+                        await _send_json_block(
+                            send, 400, "Invalid Content-Length", "invalid-content-length"
+                        )
+                        return
+                    if cl_val > waf_engine.max_body_bytes(path):
+                        await _send_json_block(
+                            send, 413, "Request payload too large", "payload-too-large"
+                        )
+                        return
             await self.app(scope, receive, send)
             return
 
@@ -856,7 +972,18 @@ class WAFMiddleware:
 # HTTP Security Headers Middleware
 # --------------------------------------------------------------------------- #
 
-SENSITIVE_PATH_PREFIXES = ("/auth/", "/accounts", "/settings/", "/library", "/history", "/party")
+SENSITIVE_PATH_PREFIXES = (
+    "/auth/",
+    "/accounts",
+    "/settings/",
+    "/library",
+    "/history",
+    "/party",
+    "/watched",
+    "/lists",
+    "/profile/",
+    "/upcoming",
+)
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):

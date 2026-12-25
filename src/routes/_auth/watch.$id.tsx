@@ -31,9 +31,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
-import { historyQuery } from "@/lib/auth/queries";
+import { historyQuery, profileStatsQuery, watchedQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
-import { getWatchMarker, recordPlay, updateWatchMarker } from "@/lib/library.functions";
+import {
+  getWatchMarker,
+  markWatched,
+  recordPlay,
+  updateWatchMarker,
+} from "@/lib/library.functions";
 import { getOrCreateGuestId, useWatchParty } from "@/lib/party/party-client";
 import { createPartyRoom, getPartyRoom } from "@/lib/party/party.functions";
 import type { PartyMedia } from "@/lib/party/types";
@@ -145,6 +150,21 @@ function WatchPage() {
   const { t, locale } = useTranslation();
   const { data: title } = useSuspenseQuery(titleQuery(id, locale));
   const { data: player } = useSuspenseQuery(playerQuery);
+  const { data: watchedList } = useQuery(watchedQuery);
+
+  const watchedSet = useMemo(() => {
+    const set = new Set<string>();
+    const targetSlug = title?.slug;
+    if (!targetSlug) return set;
+    for (const item of watchedList ?? []) {
+      if (item.slug === targetSlug) {
+        set.add(`${item.season}:${item.episode}`);
+      }
+    }
+    return set;
+  }, [watchedList, title?.slug]);
+
+  const markedWatchedRef = useRef<string | null>(null);
 
   const isSeries = title?.type === "tv";
   const activeSeason = isSeries
@@ -1620,6 +1640,31 @@ function WatchPage() {
     }
   }
 
+  function markPlaybackCompleted() {
+    saveCompletedMarkerToStorage();
+    if (!title) return;
+    const wSeason = isSeries ? season : 0;
+    const wEpisode = isSeries ? episode : 0;
+    const key = `${slug}:${wSeason}:${wEpisode}`;
+    if (markedWatchedRef.current === key) return;
+    markedWatchedRef.current = key;
+    const durationMinutes = Math.round(activeEpisode?.duration || title.runtime || 0);
+    void markWatched({
+      data: {
+        slug,
+        season: wSeason,
+        episode: wEpisode,
+        durationMinutes,
+      },
+    }).then((res) => {
+      if (res.ok) {
+        void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
+        void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+        void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+      }
+    });
+  }
+
   function persistMarker(seconds: number, immediate = false) {
     if (!markerLoaded) return;
     latestSecondsRef.current = seconds;
@@ -1677,8 +1722,8 @@ function WatchPage() {
 
   const persistMarkerRef = useRef(persistMarker);
   persistMarkerRef.current = persistMarker;
-  const saveCompletedMarkerRef = useRef(saveCompletedMarkerToStorage);
-  saveCompletedMarkerRef.current = saveCompletedMarkerToStorage;
+  const saveCompletedMarkerRef = useRef(markPlaybackCompleted);
+  saveCompletedMarkerRef.current = markPlaybackCompleted;
 
   // Clean up all pending playback sync timers only on component unmount
   useEffect(() => {
@@ -2697,7 +2742,7 @@ function WatchPage() {
       />
 
       {playlistUrl && !hlsFailed ? (
-        <div className="aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
+        <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
           <HlsPlayer
             ref={hlsPlayerRef}
             src={playlistUrl}
@@ -2721,6 +2766,13 @@ function WatchPage() {
                 party.sendSeek(sec);
               }
             }}
+            onEnded={() => {
+              setIsEnded(true);
+              isEndedRef.current = true;
+              setIsLocalPlaying(false);
+              isLocalPlayingRef.current = false;
+              markPlaybackCompleted();
+            }}
             initialSeconds={
               party.room
                 ? isRoomMatchingMedia && party.room.state?.time && party.room.state.time > 0
@@ -2729,6 +2781,87 @@ function WatchPage() {
                 : (marker ?? undefined)
             }
           />
+          {isEnded ? (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm transition-all">
+              {title.backdropUrl ? (
+                <img
+                  src={title.backdropUrl}
+                  alt=""
+                  className="pointer-events-none absolute inset-0 size-full select-none object-cover opacity-20 blur-sm filter"
+                />
+              ) : null}
+              <div className="relative z-10 mx-4 flex max-w-sm flex-col items-center gap-3 rounded-xl border border-border/80 bg-card/95 p-6 text-center shadow-2xl">
+                <div className="rounded-full bg-emerald-500/10 p-3 text-emerald-400">
+                  <CheckCircle2 className="size-6" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-semibold text-foreground">
+                    {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    {nextEpisode
+                      ? party.room
+                        ? t("watch_nextEpisodePrompt", { episode: nextEpisode.episodeNumber })
+                        : t("watch_nextEpisodePromptSolo", { episode: nextEpisode.episodeNumber })
+                      : t("watch_completedPrompt")}
+                  </p>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  {nextEpisode ? (
+                    <Button
+                      size="sm"
+                      className="gap-2 font-medium"
+                      onClick={() => {
+                        setIsEnded(false);
+                        isEndedRef.current = false;
+                        setIsPausedByRemote(false);
+                        const code = (party.room?.code || partyCode || searchPartyCode || "")
+                          .trim()
+                          .toUpperCase();
+                        void navigate({
+                          to: "/watch/$id",
+                          params: { id: slug },
+                          search: {
+                            s: nextEpisode.seasonNumber,
+                            e: nextEpisode.episodeNumber,
+                            party: code || undefined,
+                            ...(safeFrom ? { from: safeFrom } : {}),
+                          },
+                        });
+                      }}
+                    >
+                      <Play className="size-4 fill-current" />
+                      {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5"
+                    onClick={() => {
+                      setIsEnded(false);
+                      isEndedRef.current = false;
+                      isRoomPausedRef.current = false;
+                      setIsPausedByRemote(false);
+                      isPausedByRemoteRef.current = false;
+                      setIsLocalPlaying(true);
+                      isLocalPlayingRef.current = true;
+                      latestSecondsRef.current = 0;
+                      if (party.room) {
+                        party.isRemoteSyncingRef.current = false;
+                        party.sendPlay(0);
+                      }
+                      hlsPlayerRef.current?.seek(0);
+                      void hlsPlayerRef.current?.play();
+                    }}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    {t("watch_restartBtn")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : streamQuery.isLoading || !markerLoaded ? (
         <div className="flex aspect-video w-full items-center justify-center rounded-xl border border-border bg-black">
@@ -2756,21 +2889,21 @@ function WatchPage() {
                   : "aspect-video rounded-xl border border-border"
             }`}
           >
-            {(!party.room ||
-              (!isEnded &&
-                (!isPausedByRemote ||
-                  (selectedProvider === "bingeapi" && hasPlayerTelemetry)))) && (
-              <iframe
-                key={vixsrcIframeKey}
-                ref={iframeRef}
-                src={vixsrcEmbedUrl ?? embedUrl}
-                title={`${title.name} player`}
-                className="size-full"
-                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                allowFullScreen
-                referrerPolicy="origin"
-              />
-            )}
+            {!isEnded &&
+              (!party.room ||
+                !isPausedByRemote ||
+                (selectedProvider === "bingeapi" && hasPlayerTelemetry)) && (
+                <iframe
+                  key={vixsrcIframeKey}
+                  ref={iframeRef}
+                  src={vixsrcEmbedUrl ?? embedUrl}
+                  title={`${title.name} player`}
+                  className="size-full"
+                  allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                  allowFullScreen
+                  referrerPolicy="origin"
+                />
+              )}
 
             {/* In fullscreen, transparent overlay that hides cursor when idle and wakes up on mouse movement */}
             {isFullscreen && (
@@ -2804,158 +2937,158 @@ function WatchPage() {
               {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
             </button>
 
-            {party.room &&
-              (isEnded ||
-                (isPausedByRemote && !(selectedProvider === "bingeapi" && hasPlayerTelemetry))) && (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm transition-all">
-                  {title.backdropUrl ? (
-                    <img
-                      src={title.backdropUrl}
-                      alt=""
-                      className="absolute inset-0 size-full object-cover opacity-20 filter blur-sm pointer-events-none select-none"
-                    />
-                  ) : null}
-                  <div className="relative z-10 flex flex-col items-center gap-3 rounded-xl border border-border/80 bg-card/95 p-6 text-center shadow-2xl max-w-sm mx-4">
-                    {isEnded ? (
-                      <>
-                        <div className="rounded-full bg-emerald-500/10 p-3 text-emerald-400">
-                          <CheckCircle2 className="size-6" />
-                        </div>
-                        <div className="space-y-1">
-                          <h3 className="text-base font-semibold text-foreground">
-                            {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
-                          </h3>
-                          <p className="text-xs text-muted-foreground">
-                            {nextEpisode
+            {(isEnded ||
+              (party.room &&
+                isPausedByRemote &&
+                !(selectedProvider === "bingeapi" && hasPlayerTelemetry))) && (
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-sm transition-all">
+                {title.backdropUrl ? (
+                  <img
+                    src={title.backdropUrl}
+                    alt=""
+                    className="absolute inset-0 size-full object-cover opacity-20 filter blur-sm pointer-events-none select-none"
+                  />
+                ) : null}
+                <div className="relative z-10 flex flex-col items-center gap-3 rounded-xl border border-border/80 bg-card/95 p-6 text-center shadow-2xl max-w-sm mx-4">
+                  {isEnded ? (
+                    <>
+                      <div className="rounded-full bg-emerald-500/10 p-3 text-emerald-400">
+                        <CheckCircle2 className="size-6" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-base font-semibold text-foreground">
+                          {activeEpisode ? t("watch_episodeEnded") : t("watch_playbackCompleted")}
+                        </h3>
+                        <p className="text-xs text-muted-foreground">
+                          {nextEpisode
+                            ? party.room
                               ? t("watch_nextEpisodePrompt", { episode: nextEpisode.episodeNumber })
-                              : t("watch_completedPrompt")}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
-                          {nextEpisode && (
-                            <Button
-                              size="sm"
-                              className="gap-2 font-medium"
-                              onClick={() => {
-                                setIsEnded(false);
-                                isEndedRef.current = false;
-                                setIsPausedByRemote(false);
-                                const code = (
-                                  party.room?.code ||
-                                  partyCode ||
-                                  searchPartyCode ||
-                                  ""
-                                )
-                                  .trim()
-                                  .toUpperCase();
-                                void navigate({
-                                  to: "/watch/$id",
-                                  params: { id: slug },
-                                  search: {
-                                    s: nextEpisode.seasonNumber,
-                                    e: nextEpisode.episodeNumber,
-                                    party: code || undefined,
-                                  },
-                                });
-                              }}
-                            >
-                              <Play className="size-4 fill-current" />
-                              {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="gap-1.5"
-                            onClick={() => {
-                              setIsEnded(false);
-                              isEndedRef.current = false;
-                              isRoomPausedRef.current = false;
-                              setIsPausedByRemote(false);
-                              isPausedByRemoteRef.current = false;
-                              setIsLocalPlaying(true);
-                              isLocalPlayingRef.current = true;
-                              latestSecondsRef.current = 0;
-                              lastReloadMetaRef.current = null;
-                              party.isRemoteSyncingRef.current = false;
-                              party.sendPlay(0);
-                              if (
-                                activeProviderRef.current === "bingeapi" &&
-                                bingeReadyRef.current
-                              ) {
-                                sendBingeCommand(
-                                  iframeRef.current,
-                                  activeEmbedUrlRef.current,
-                                  "seek",
-                                  0,
-                                );
-                                sendBingeCommand(
-                                  iframeRef.current,
-                                  activeEmbedUrlRef.current,
-                                  "play",
-                                );
-                              } else {
-                                reloadPlayer(0, true);
-                              }
-                            }}
-                          >
-                            <RotateCcw className="size-3.5" />
-                            {t("watch_restartBtn")}
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="rounded-full bg-primary/10 p-3 text-primary">
-                          <Pause className="size-6 animate-pulse" />
-                        </div>
-                        <div className="space-y-1">
-                          <h3 className="text-base font-semibold text-foreground">
-                            {t("watch_pausedTitle")}
-                          </h3>
-                          <p className="text-xs text-muted-foreground">{t("watch_pausedDesc")}</p>
-                        </div>
-                        <div className="flex items-center gap-2 mt-1">
+                              : t("watch_nextEpisodePromptSolo", {
+                                  episode: nextEpisode.episodeNumber,
+                                })
+                            : t("watch_completedPrompt")}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
+                        {nextEpisode && (
                           <Button
                             size="sm"
                             className="gap-2 font-medium"
                             onClick={() => {
-                              const cur = latestSecondsRef.current ?? party.room?.state?.time ?? 0;
-                              isRoomPausedRef.current = false;
+                              setIsEnded(false);
+                              isEndedRef.current = false;
                               setIsPausedByRemote(false);
-                              isPausedByRemoteRef.current = false;
-                              setIsLocalPlaying(true);
-                              isLocalPlayingRef.current = true;
-                              lastReloadMetaRef.current = null;
-                              party.isRemoteSyncingRef.current = false;
-                              party.sendPlay(cur);
-                              if (!playlistUrl || hlsFailed) {
-                                reloadPlayer(cur, true);
-                              }
+                              const code = (party.room?.code || partyCode || searchPartyCode || "")
+                                .trim()
+                                .toUpperCase();
+                              void navigate({
+                                to: "/watch/$id",
+                                params: { id: slug },
+                                search: {
+                                  s: nextEpisode.seasonNumber,
+                                  e: nextEpisode.episodeNumber,
+                                  party: code || undefined,
+                                  ...(safeFrom ? { from: safeFrom } : {}),
+                                },
+                              });
                             }}
                           >
                             <Play className="size-4 fill-current" />
-                            {t("watch_resumeTogether")}
+                            {t("watch_nextEpisodeBtn", { episode: nextEpisode.episodeNumber })}
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="gap-1.5"
-                            onClick={toggleFullscreen}
-                            title={isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
-                          >
-                            {isFullscreen ? (
-                              <Minimize className="size-4" />
-                            ) : (
-                              <Maximize className="size-4" />
-                            )}
-                          </Button>
-                        </div>
-                      </>
-                    )}
-                  </div>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          onClick={() => {
+                            setIsEnded(false);
+                            isEndedRef.current = false;
+                            isRoomPausedRef.current = false;
+                            setIsPausedByRemote(false);
+                            isPausedByRemoteRef.current = false;
+                            setIsLocalPlaying(true);
+                            isLocalPlayingRef.current = true;
+                            latestSecondsRef.current = 0;
+                            lastReloadMetaRef.current = null;
+                            if (party.room) {
+                              party.isRemoteSyncingRef.current = false;
+                              party.sendPlay(0);
+                            }
+                            if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+                              sendBingeCommand(
+                                iframeRef.current,
+                                activeEmbedUrlRef.current,
+                                "seek",
+                                0,
+                              );
+                              sendBingeCommand(
+                                iframeRef.current,
+                                activeEmbedUrlRef.current,
+                                "play",
+                              );
+                            } else {
+                              reloadPlayer(0, true);
+                            }
+                          }}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          {t("watch_restartBtn")}
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="rounded-full bg-primary/10 p-3 text-primary">
+                        <Pause className="size-6 animate-pulse" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-base font-semibold text-foreground">
+                          {t("watch_pausedTitle")}
+                        </h3>
+                        <p className="text-xs text-muted-foreground">{t("watch_pausedDesc")}</p>
+                      </div>
+                      <div className="flex items-center gap-2 mt-1">
+                        <Button
+                          size="sm"
+                          className="gap-2 font-medium"
+                          onClick={() => {
+                            const cur = latestSecondsRef.current ?? party.room?.state?.time ?? 0;
+                            isRoomPausedRef.current = false;
+                            setIsPausedByRemote(false);
+                            isPausedByRemoteRef.current = false;
+                            setIsLocalPlaying(true);
+                            isLocalPlayingRef.current = true;
+                            lastReloadMetaRef.current = null;
+                            party.isRemoteSyncingRef.current = false;
+                            party.sendPlay(cur);
+                            if (!playlistUrl || hlsFailed) {
+                              reloadPlayer(cur, true);
+                            }
+                          }}
+                        >
+                          <Play className="size-4 fill-current" />
+                          {t("watch_resumeTogether")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="gap-1.5"
+                          onClick={toggleFullscreen}
+                          title={isFullscreen ? t("watch_exitFullscreen") : t("watch_fullscreen")}
+                        >
+                          {isFullscreen ? (
+                            <Minimize className="size-4" />
+                          ) : (
+                            <Maximize className="size-4" />
+                          )}
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </div>
-              )}
+              </div>
+            )}
           </div>
 
           {!hasPlayerTelemetry && (Boolean(party.room) || selectedProvider !== "vixsrc") ? (
@@ -3095,29 +3228,39 @@ function WatchPage() {
             ))}
           </ScrollableRow>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {activeSeason.episodes.map((ep) => (
-              <Link
-                key={ep.id}
-                to="/watch/$id"
-                params={{ id }}
-                search={{
-                  s: activeSeason.number,
-                  e: ep.number,
-                  party: partyCode ?? undefined,
-                  ...(safeFrom ? { from: safeFrom } : {}),
-                }}
-                className={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${
-                  ep.number === activeEpisode?.number
-                    ? "border-primary bg-primary/10"
-                    : "border-border bg-card hover:border-primary/50"
-                }`}
-              >
-                <span className="w-6 shrink-0 font-display text-sm text-muted-foreground">
-                  {ep.number}
-                </span>
-                <span className="truncate text-sm text-card-foreground">{ep.name}</span>
-              </Link>
-            ))}
+            {activeSeason.episodes.map((ep) => {
+              const isEpWatched = watchedSet.has(`${activeSeason.number}:${ep.number}`);
+              return (
+                <Link
+                  key={ep.id}
+                  to="/watch/$id"
+                  params={{ id }}
+                  search={{
+                    s: activeSeason.number,
+                    e: ep.number,
+                    party: partyCode ?? undefined,
+                    ...(safeFrom ? { from: safeFrom } : {}),
+                  }}
+                  className={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${
+                    ep.number === activeEpisode?.number
+                      ? "border-primary bg-primary/10"
+                      : isEpWatched
+                        ? "border-emerald-500/30 bg-card/80 hover:border-primary/50"
+                        : "border-border bg-card hover:border-primary/50"
+                  }`}
+                >
+                  <span className="w-6 shrink-0 font-display text-sm text-muted-foreground">
+                    {ep.number}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-card-foreground">
+                    {ep.name}
+                  </span>
+                  {isEpWatched ? (
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+                  ) : null}
+                </Link>
+              );
+            })}
           </div>
         </section>
       ) : null}

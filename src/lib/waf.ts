@@ -25,10 +25,15 @@ const SQLI_RE =
   /(?:\bunion\s+(?:all\s+)?select\b|['"]\s*(?:or|and)\s+['"]?\d+['"]?\s*=\s*['"]?\d+|['"]\s*(?:or|and)\s+true\b|;\s*(?:drop|truncate|alter|delete|insert|update|exec|execute|create)\s+(?:table|database|into|from|user)\b|\b(?:sleep|benchmark|pg_sleep)\s*\(\s*\d|\bwaitfor\s+delay\b|\bload_file\s*\(|\binto\s+(?:outfile|dumpfile)\b|\binformation_schema\b|\bsqlite_master\b)/i;
 
 const XSS_RE =
-  /(?:<\s*script\b|<\/\s*script\s*>|\bjavascript\s*:|\bvbscript\s*:|data\s*:\s*text\/html|\bon(?:error|load|mouseover|focus|click|animationstart)\s*=|<\s*(?:iframe|object|embed|svg|math|base|meta)\b[^>]*[=\s/])/i;
+  /(?:<\s*script\b|<\/\s*script\s*>|\bjavascript\s*:|\bvbscript\s*:|data\s*:\s*text\/html|\bon(?:abort|afterprint|animation(?:end|iteration|start)|auxclick|before(?:input|print|unload)|blur|canplay|change|click|contextmenu|copy|cut|dblclick|drag(?:end|enter|leave|over|start)?|drop|ended|error|focus(?:in|out)?|formdata|hashchange|input|invalid|key(?:down|press|up)|load(?:eddata|edmetadata|start)?|message|mouse(?:down|enter|leave|move|out|over|up)|page(?:hide|show)|paste|play|pointer(?:down|enter|leave|move|out|over|up)|popstate|progress|ratechange|reset|resize|scroll|search|select|submit|toggle|touch(?:cancel|end|move|start)|transitionend|unload|wheel)\s*=|<\s*(?:iframe|object|embed|svg|math|base|meta)\b[^>]*[=\s/])/i;
 
 const CMDI_SSTI_RE =
   /(?:\$\{jndi\s*:|\{\{\s*[\d\s*+\-/]+\s*\}\}|(?:;|\|\||&&)\s*(?:cat|ls|id|whoami|uname|wget|curl|nc|bash|sh|python|perl|php)\s+|`[^`]{1,80}`|\$\([^)]{1,80}\)|\b(?:php|file|gopher|dict|expect):\/\/)/i;
+
+const VALID_BASE64_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]{16,}$/;
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_RE = /^[0-9a-f:]{2,45}$/i;
+const MAX_TRACKED_KEYS = 10_000;
 
 const STATIC_ASSET_PREFIXES = ["/assets/", "/favicon.ico", "/robots.txt"];
 
@@ -36,6 +41,19 @@ const rateHits = new Map<string, number[]>();
 const strikeLog = new Map<string, number[]>();
 const bannedIps = new Map<string, number>();
 let lastCleanupMs = 0;
+
+interface NodeLikeRequest {
+  ip?: string | undefined;
+  runtime?: {
+    node?: {
+      req?: {
+        socket?: {
+          remoteAddress?: string | undefined;
+        };
+      };
+    };
+  };
+}
 
 function readEnv(key: string): string | undefined {
   if (typeof process === "undefined" || !process.env) return undefined;
@@ -54,22 +72,116 @@ function isWafEnabled(): boolean {
   return val !== "0" && val !== "false" && val !== "no" && val !== "off";
 }
 
-function getClientIp(request: Request): string {
+function normalizeIp(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let val = raw.trim();
+  if (!val || val.length > 64) return null;
+  if (val.toLowerCase().startsWith("::ffff:")) {
+    val = val.slice(7);
+  }
+  if (IPV4_RE.test(val)) return val;
+  if (val.includes(":") && IPV6_RE.test(val)) return val.toLowerCase();
+  return null;
+}
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  if (IPV4_RE.test(ip)) {
+    const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+    const a = parts[0] ?? 0;
+    const b = parts[1] ?? 0;
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const lower = ip.toLowerCase();
+  if (lower === "::1" || lower === "::") return true;
+  if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80")) return true;
+  return false;
+}
+
+function pickXffIp(xff: string): string | null {
+  const valid: string[] = [];
+  for (const part of xff.split(",")) {
+    const norm = normalizeIp(part);
+    if (norm) valid.push(norm);
+  }
+  if (valid.length === 0) return null;
+  for (let i = valid.length - 1; i >= 0; i--) {
+    const candidate = valid[i];
+    if (candidate && !isPrivateOrLoopbackIp(candidate)) {
+      return candidate;
+    }
+  }
+  return valid[valid.length - 1] ?? null;
+}
+
+function getSocketIp(request: Request): string | null {
+  const nodeReq = request as unknown as NodeLikeRequest;
+  const remoteAddress = nodeReq.runtime?.node?.req?.socket?.remoteAddress;
+  return normalizeIp(remoteAddress) ?? normalizeIp(nodeReq.ip);
+}
+
+/**
+ * Resolve the client IP safely.
+ * Forwarded headers (CF-Connecting-IP, X-Real-IP, X-Forwarded-For) are honored
+ * ONLY when WAF_TRUST_PROXY=1 or SC_TRUST_PROXY=1.
+ */
+export function getClientIp(request: Request): string {
   const trustProxy = readEnv("WAF_TRUST_PROXY") === "1" || readEnv("SC_TRUST_PROXY") === "1";
   if (trustProxy) {
+    const cfIp = normalizeIp(request.headers.get("cf-connecting-ip"));
+    if (cfIp) return cfIp;
+    const xri = normalizeIp(request.headers.get("x-real-ip"));
+    if (xri) return xri;
     const xff = request.headers.get("x-forwarded-for");
     if (xff) {
-      const first = xff.split(",")[0]?.trim();
-      if (first) return first.slice(0, 64);
+      const picked = pickXffIp(xff);
+      if (picked) return picked;
     }
-    const xri = request.headers.get("x-real-ip")?.trim();
-    if (xri) return xri.slice(0, 64);
   }
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp.slice(0, 64);
-  const direct = request.headers.get("x-real-ip")?.trim();
-  if (direct) return direct.slice(0, 64);
-  return "direct-client";
+  return getSocketIp(request) ?? "unknown";
+}
+
+function stripValidBase64ImageFields(bodyText: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return bodyText;
+  }
+
+  const scrub = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      return VALID_BASE64_IMAGE_DATA_URL_RE.test(value) ? "[image-data]" : value;
+    }
+    if (Array.isArray(value)) {
+      return value.map(scrub);
+    }
+    if (value && typeof value === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = scrub(v);
+      }
+      return out;
+    }
+    return value;
+  };
+
+  return JSON.stringify(scrub(parsed));
+}
+
+function isAuthReferer(request: Request): boolean {
+  const referer = request.headers.get("referer");
+  if (!referer) return false;
+  try {
+    const refPath = new URL(referer).pathname;
+    return refPath === "/login" || refPath === "/register";
+  } catch {
+    return false;
+  }
 }
 
 function decodeMulti(value: string, passes = 2, plusAsSpace = false): string {
@@ -100,8 +212,22 @@ function inspectText(text: string, plusAsSpace = false): string | null {
   return null;
 }
 
-function cleanupMaps(nowMs: number): void {
-  if (nowMs - lastCleanupMs < 60_000) return;
+function evictOldestMapKeys<V>(
+  map: Map<string, V>,
+  maxKeys: number,
+  sortScore: (val: V) => number,
+): void {
+  if (map.size < maxKeys) return;
+  const dropCount = Math.max(1, Math.floor(map.size / 5));
+  const entries = [...map.entries()].sort((a, b) => sortScore(a[1]) - sortScore(b[1]));
+  for (let i = 0; i < dropCount; i++) {
+    const entry = entries[i];
+    if (entry) map.delete(entry[0]);
+  }
+}
+
+function cleanupMaps(nowMs: number, force = false): void {
+  if (!force && nowMs - lastCleanupMs < 60_000) return;
   lastCleanupMs = nowMs;
 
   for (const [ip, until] of bannedIps.entries()) {
@@ -122,19 +248,33 @@ function cleanupMaps(nowMs: number): void {
 }
 
 function recordStrike(clientIp: string, rule: string, pathname: string, nowMs: number): void {
+  if (clientIp === "unknown") {
+    console.warn(`[WAF] blocked request IP=unknown rule=${rule} path=${pathname}`);
+    return;
+  }
   const threshold = readIntEnv("WAF_BAN_THRESHOLD", 5);
   const banDurationSec = readIntEnv("WAF_BAN_DURATION_SEC", 900);
   const cutoff = nowMs - 300_000;
+  const maxKeys = readIntEnv("WAF_MAX_TRACKED_KEYS", MAX_TRACKED_KEYS);
+  if (strikeLog.size >= maxKeys || bannedIps.size >= maxKeys) {
+    cleanupMaps(nowMs, true);
+  }
   const existing = (strikeLog.get(clientIp) ?? []).filter((t) => t > cutoff);
   existing.push(nowMs);
 
   if (existing.length >= threshold) {
+    if (!bannedIps.has(clientIp)) {
+      evictOldestMapKeys(bannedIps, maxKeys, (until) => until);
+    }
     bannedIps.set(clientIp, nowMs + banDurationSec * 1000);
     strikeLog.delete(clientIp);
     console.warn(
       `[WAF] auto-banned IP=${clientIp} duration=${banDurationSec}s rule=${rule} path=${pathname}`,
     );
   } else {
+    if (!strikeLog.has(clientIp)) {
+      evictOldestMapKeys(strikeLog, maxKeys, (times) => times[times.length - 1] ?? 0);
+    }
     strikeLog.set(clientIp, existing);
     console.warn(`[WAF] blocked IP=${clientIp} rule=${rule} path=${pathname}`);
   }
@@ -146,6 +286,11 @@ function checkRateLimit(
   windowSec: number,
   nowMs: number,
 ): number | null {
+  const maxKeys = readIntEnv("WAF_MAX_TRACKED_KEYS", MAX_TRACKED_KEYS);
+  if (!rateHits.has(bucketKey) && rateHits.size >= maxKeys) {
+    cleanupMaps(nowMs, true);
+    evictOldestMapKeys(rateHits, maxKeys, (times) => times[times.length - 1] ?? 0);
+  }
   const cutoff = nowMs - windowSec * 1000;
   const arr = (rateHits.get(bucketKey) ?? []).filter((t) => t > cutoff);
   if (arr.length >= maxRequests) {
@@ -244,8 +389,8 @@ export async function inspectRequestWithWaf(request: Request): Promise<Response 
     return blockResponse(403, "Request blocked by WAF", "recon-path");
   }
 
-  // 7. Rate limiting (exempt static assets)
-  if (!isStaticAsset(pathname)) {
+  // 7. Rate limiting (exempt static assets and unidentifiable synthetic requests)
+  if (!isStaticAsset(pathname) && clientIp !== "unknown") {
     const windowSec = readIntEnv("WAF_RATE_LIMIT_WINDOW_SEC", 60);
     const globalMax = readIntEnv("WAF_RATE_LIMIT_MAX", 300);
     const globalRetry = checkRateLimit(`global:${clientIp}`, globalMax, windowSec, nowMs);
@@ -253,7 +398,12 @@ export async function inspectRequestWithWaf(request: Request): Promise<Response 
       return blockResponse(429, "Too many requests", "rate-limit", globalRetry);
     }
 
-    if ((pathname === "/login" || pathname === "/register") && method === "POST") {
+    const isAuthAttempt =
+      method === "POST" &&
+      (pathname === "/login" ||
+        pathname === "/register" ||
+        (pathname.startsWith("/_server") && isAuthReferer(request)));
+    if (isAuthAttempt) {
       const authMax = readIntEnv("WAF_AUTH_RATE_LIMIT_MAX", 25);
       const authRetry = checkRateLimit(`auth:${clientIp}`, authMax, windowSec, nowMs);
       if (authRetry !== null) {
@@ -312,13 +462,17 @@ export async function inspectRequestWithWaf(request: Request): Promise<Response 
         if (bodyText.length > maxBodyBytes) {
           return blockResponse(413, "Request payload too large", "payload-too-large");
         }
-        // Skip signature regex scan on base64 image uploads sent through TanStack server functions
-        const isBase64ImageUpload =
-          isServerFn &&
-          (bodyText.includes("data:image/png;base64,") ||
-            bodyText.includes("data:image/jpeg;base64,"));
-        if (bodyText && !isBase64ImageUpload) {
-          const bodyRule = inspectText(bodyText, contentType.includes("x-www-form-urlencoded"));
+        // Only redact strictly valid base64 PNG/JPEG JSON field values on server functions
+        // so unrelated fields or malformed payloads are ALWAYS inspected by WAF signatures.
+        const textToInspect =
+          isServerFn && bodyText.includes("data:image/")
+            ? stripValidBase64ImageFields(bodyText)
+            : bodyText;
+        if (textToInspect) {
+          const bodyRule = inspectText(
+            textToInspect,
+            contentType.includes("x-www-form-urlencoded"),
+          );
           if (bodyRule) {
             recordStrike(clientIp, bodyRule, pathname, nowMs);
             return blockResponse(403, "Request blocked by WAF", bodyRule);

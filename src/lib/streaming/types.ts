@@ -11,6 +11,7 @@ export interface TitleSummary {
   backdropUrl: string;
   genres: string[];
   seasonsCount?: number | null | undefined;
+  runtime?: number | null | undefined;
 }
 
 export interface Episode {
@@ -27,16 +28,70 @@ export interface Season {
   episodes: Episode[];
 }
 
+export interface TitleCollection {
+  id: number;
+  name: string;
+  parts: TitleSummary[];
+}
+
+export interface PersonCredit {
+  id: number;
+  name: string;
+  character?: string | undefined;
+  job?: string | undefined;
+  profileUrl: string;
+}
+
+export type PersonDepartment = "acting" | "directing" | "crew";
+
+export interface PersonFilmographyItem extends TitleSummary {
+  character?: string | undefined;
+  job?: string | undefined;
+  departments: PersonDepartment[];
+  popularity: number;
+}
+
+export interface PersonDetail {
+  id: number;
+  name: string;
+  biography: string;
+  birthday: string | null;
+  deathday: string | null;
+  placeOfBirth: string | null;
+  knownForDepartment: string;
+  profileUrl: string;
+  credits: PersonFilmographyItem[];
+}
+
+export interface UpcomingItem {
+  id: number;
+  slug: string;
+  name: string;
+  type: TitleType;
+  posterUrl: string;
+  backdropUrl: string;
+  airDate: string;
+  daysUntil: number;
+  season: number;
+  episode: number;
+  episodeName: string;
+  status: string;
+}
+
 export interface TitleDetail extends TitleSummary {
   plot: string;
   quality: string;
   runtime: number;
   status: string;
   cast: string[];
+  castPeople?: PersonCredit[] | undefined;
+  directors?: PersonCredit[] | undefined;
   trailerUrl?: string | undefined;
   tmdbId?: number | null | undefined;
   imdbId?: string | null | undefined;
   seasons: Season[];
+  collection?: TitleCollection | null | undefined;
+  recommendations?: TitleSummary[] | undefined;
 }
 
 export type PlayerProviderId = "vixsrc" | "bingeapi";

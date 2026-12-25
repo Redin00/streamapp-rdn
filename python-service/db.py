@@ -81,6 +81,36 @@ CREATE TABLE IF NOT EXISTS catalogue_cache (
     payload     TEXT NOT NULL,
     updated_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS watched_episodes (
+    account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    slug             TEXT NOT NULL,
+    season           INTEGER NOT NULL DEFAULT 0,
+    episode          INTEGER NOT NULL DEFAULT 0,
+    duration_minutes INTEGER NOT NULL DEFAULT 0,
+    watched_at       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, slug, season, episode)
+);
+CREATE INDEX IF NOT EXISTS watched_account_slug ON watched_episodes(account_id, slug);
+
+CREATE TABLE IF NOT EXISTS custom_lists (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS custom_lists_account ON custom_lists(account_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS custom_list_items (
+    list_id     INTEGER NOT NULL REFERENCES custom_lists(id) ON DELETE CASCADE,
+    slug        TEXT NOT NULL,
+    snapshot    TEXT NOT NULL,
+    added_at    INTEGER NOT NULL,
+    PRIMARY KEY (list_id, slug)
+);
+CREATE INDEX IF NOT EXISTS custom_list_items_list ON custom_list_items(list_id, added_at DESC);
 """
 
 
@@ -122,6 +152,12 @@ def init_db() -> None:
             pass  # column already present
         try:
             conn.execute("ALTER TABLE watch_history ADD COLUMN marker INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # column already present
+        try:
+            conn.execute(
+                "ALTER TABLE watched_episodes ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 0"
+            )
         except sqlite3.OperationalError:
             pass  # column already present
     try:
@@ -248,6 +284,9 @@ def clean_snapshot(raw: Any) -> str:
     }
     if seasons_count is not None:
         snapshot["seasonsCount"] = int(seasons_count)
+    runtime = _number(src.get("runtime"))
+    if runtime is not None and runtime > 0:
+        snapshot["runtime"] = min(int(runtime), 2000)
     return json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
 
 

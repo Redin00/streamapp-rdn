@@ -1,9 +1,16 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import type { LibraryItem, MutationResult, WatchEntry } from "./auth/types";
+import type {
+  CustomList,
+  LibraryItem,
+  MutationResult,
+  ProfileStats,
+  WatchEntry,
+  WatchedEpisode,
+} from "./auth/types";
 import { messageFor, serviceFetch } from "./service";
-import type { TitleSummary } from "./streaming/types";
+import type { TitleSummary, UpcomingItem } from "./streaming/types";
 
 const titleSummary = z.object({
   id: z.number(),
@@ -16,6 +23,7 @@ const titleSummary = z.object({
   backdropUrl: z.string(),
   genres: z.array(z.string()),
   seasonsCount: z.number().nullable().optional(),
+  runtime: z.number().nullable().optional(),
 });
 
 const save = z.object({ slug: z.string().min(1).max(200), title: titleSummary });
@@ -39,7 +47,7 @@ export const getLibrary = createServerFn({ method: "GET" }).handler(
 export const getHistory = createServerFn({ method: "GET" }).handler(
   async (): Promise<WatchEntry[] | null> => {
     try {
-      return await serviceFetch<WatchEntry[]>("/history?limit=24");
+      return await serviceFetch<WatchEntry[]>("/history?limit=100");
     } catch {
       return null;
     }
@@ -205,5 +213,238 @@ export const removeWatchMarker = createServerFn({ method: "POST" })
       return { ok: true };
     } catch {
       return { ok: false };
+    }
+  });
+
+/* -------------------------------------------------------------------------- */
+/* Watched episodes & movies                                                  */
+/* -------------------------------------------------------------------------- */
+
+export const getWatchedEpisodes = createServerFn({ method: "GET" })
+  .validator((data: { slug?: string | undefined } | undefined) =>
+    z.object({ slug: z.string().min(1).max(200).optional() }).parse(data ?? {}),
+  )
+  .handler(async ({ data }): Promise<WatchedEpisode[] | null> => {
+    try {
+      const qs = data.slug ? `?slug=${encodeURIComponent(data.slug)}` : "";
+      return await serviceFetch<WatchedEpisode[]>(`/watched${qs}`);
+    } catch {
+      return null;
+    }
+  });
+
+export const markWatched = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        slug: z.string().min(1).max(200),
+        season: z.number().int().min(0).max(1000).default(0),
+        episode: z.number().int().min(0).max(10000).default(0),
+        durationMinutes: z.number().int().min(0).max(2000).default(0),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<WatchedEpisode>> => {
+    try {
+      const res = await serviceFetch<WatchedEpisode>("/watched", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+      return { ok: true, data: res };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const unmarkWatched = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        slug: z.string().min(1).max(200),
+        season: z.number().int().min(0).max(1000).default(0),
+        episode: z.number().int().min(0).max(10000).default(0),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>(
+        `/watched/${encodeURIComponent(data.slug)}/${data.season}/${data.episode}`,
+        { method: "DELETE" },
+      );
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const setSeasonWatched = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        slug: z.string().min(1).max(200),
+        season: z.number().int().min(1).max(1000),
+        episodes: z.array(z.number().int().min(1).max(10000)).min(1).max(500),
+        watched: z.boolean().default(true),
+        durationMinutes: z.number().int().min(0).max(2000).default(0),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<{ count: number }>> => {
+    try {
+      const res = await serviceFetch<{
+        slug: string;
+        season: number;
+        watched: boolean;
+        count: number;
+      }>("/watched/season", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+      return { ok: true, data: { count: res.count } };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+/* -------------------------------------------------------------------------- */
+/* Custom lists                                                               */
+/* -------------------------------------------------------------------------- */
+
+export const getCustomLists = createServerFn({ method: "GET" }).handler(
+  async (): Promise<CustomList[] | null> => {
+    try {
+      return await serviceFetch<CustomList[]>("/lists");
+    } catch {
+      return null;
+    }
+  },
+);
+
+export const createCustomList = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        name: z.string().trim().min(1).max(80),
+        description: z.string().trim().max(300).default(""),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<CustomList>> => {
+    try {
+      const created = await serviceFetch<CustomList>("/lists", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+      return { ok: true, data: created };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const updateCustomList = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        id: z.number().int().positive(),
+        name: z.string().trim().min(1).max(80).optional(),
+        description: z.string().trim().max(300).optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<CustomList>> => {
+    try {
+      const payload: { name?: string | undefined; description?: string | undefined } = {};
+      if (data.name !== undefined) payload.name = data.name;
+      if (data.description !== undefined) payload.description = data.description;
+      const updated = await serviceFetch<CustomList>(`/lists/${data.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      return { ok: true, data: updated };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const deleteCustomList = createServerFn({ method: "POST" })
+  .validator((data) => z.object({ id: z.number().int().positive() }).parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>(`/lists/${data.id}`, { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const addToCustomList = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        listId: z.number().int().positive(),
+        slug: z.string().min(1).max(200),
+        title: titleSummary,
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<{ listId: number; slug: string; addedAt: number }>(
+        `/lists/${data.listId}/items`,
+        {
+          method: "POST",
+          body: JSON.stringify({ slug: data.slug, snapshot: data.title }),
+        },
+      );
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+export const removeFromCustomList = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        listId: z.number().int().positive(),
+        slug: z.string().min(1).max(200),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>(`/lists/${data.listId}/items/${encodeURIComponent(data.slug)}`, {
+        method: "DELETE",
+      });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  });
+
+/* -------------------------------------------------------------------------- */
+/* Profile stats & upcoming releases                                          */
+/* -------------------------------------------------------------------------- */
+
+export const getProfileStats = createServerFn({ method: "GET" }).handler(
+  async (): Promise<ProfileStats | null> => {
+    try {
+      return await serviceFetch<ProfileStats>("/profile/stats");
+    } catch {
+      return null;
+    }
+  },
+);
+
+export const getUpcoming = createServerFn({ method: "GET" })
+  .validator((data: { lang?: "it" | "en" | undefined } | undefined) =>
+    z.object({ lang: z.enum(["it", "en"]).default("it") }).parse(data ?? {}),
+  )
+  .handler(async ({ data }): Promise<UpcomingItem[]> => {
+    try {
+      return await serviceFetch<UpcomingItem[]>(`/upcoming?lang=${encodeURIComponent(data.lang)}`);
+    } catch {
+      return [];
     }
   });

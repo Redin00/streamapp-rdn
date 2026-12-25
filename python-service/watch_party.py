@@ -25,6 +25,7 @@ from db import connect, now
 from security import (
     CONTROL_CHARS_RE,
     create_ws_ticket,
+    extract_client_ip,
     limit_requests,
     sanitize_avatar_url,
     sanitize_display_name,
@@ -48,21 +49,7 @@ _ws_connections_per_ip: Dict[str, int] = collections.defaultdict(int)
 
 def _ws_client_ip(websocket: WebSocket) -> str:
     client_host = websocket.client.host if websocket.client else "unknown"
-    trust_proxy = os.environ.get("SC_TRUST_PROXY", "0") == "1" or client_host in (
-        "127.0.0.1",
-        "::1",
-        "localhost",
-    )
-    if trust_proxy:
-        xff = websocket.headers.get("x-forwarded-for")
-        if xff:
-            first_ip = xff.split(",")[0].strip()
-            if first_ip:
-                return first_ip[:64]
-        xri = websocket.headers.get("x-real-ip")
-        if xri:
-            return xri.strip()[:64]
-    return client_host[:64]
+    return extract_client_ip(client_host, websocket.headers)
 
 
 # --------------------------------------------------------------------------- #

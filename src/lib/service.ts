@@ -45,9 +45,11 @@ export function forwardClientIp(headers: Headers): void {
   try {
     const trustProxy =
       process.env["WAF_TRUST_PROXY"] === "1" || process.env["SC_TRUST_PROXY"] === "1";
-    const ip = getRequestIP({ xForwardedFor: trustProxy });
-    if (ip) {
-      headers.set("x-forwarded-for", ip);
+    const rawIp = getRequestIP({ xForwardedFor: trustProxy });
+    if (rawIp) {
+      const trimmed = rawIp.trim();
+      const ip = trimmed.toLowerCase().startsWith("::ffff:") ? trimmed.slice(7) : trimmed;
+      if (ip) headers.set("x-forwarded-for", ip);
     }
   } catch {
     // Request context unavailable (e.g., outside an HTTP request)

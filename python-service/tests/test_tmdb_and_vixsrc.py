@@ -269,7 +269,10 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         self.assertEqual(detail["plot"], "An insomniac office worker...")
         mock_tmdb_get.assert_called_with(
             "/movie/550",
-            {"append_to_response": "credits,videos,external_ids", "language": "en-US"},
+            {
+                "append_to_response": "credits,videos,external_ids,recommendations,similar",
+                "language": "en-US",
+            },
         )
 
         mock_tmdb_get.return_value = {
@@ -293,6 +296,44 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         self.assertEqual(path, "/discover/movie")
         self.assertEqual(params["language"], "en-US")
         self.assertEqual(params["with_genres"], "28")
+
+    @patch("main.tmdb_get")
+    def test_detail_from_tmdb_movie_with_collection_and_recommendations(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = {
+            "id": 999,
+            "name": "Dune Collection",
+            "parts": [
+                {"id": 693134, "title": "Dune: Part Two", "release_date": "2024-02-27", "vote_average": 8.2},
+                {"id": 438631, "title": "Dune", "release_date": "2021-09-15", "vote_average": 7.8},
+            ],
+        }
+        data = {
+            "id": 438631,
+            "title": "Dune",
+            "release_date": "2021-09-15",
+            "vote_average": 7.8,
+            "belongs_to_collection": {"id": 999, "name": "Dune Collection"},
+            "genres": [{"id": 878, "name": "Science Fiction"}],
+            "credits": {"cast": []},
+            "videos": {"results": []},
+            "recommendations": {
+                "results": [
+                    {"id": 438631, "title": "Dune", "poster_path": "/self.jpg"},
+                    {"id": 335984, "title": "Blade Runner 2049", "poster_path": "/br.jpg", "release_date": "2017-10-04", "vote_average": 7.6},
+                ]
+            },
+            "similar": {
+                "results": [
+                    {"id": 335984, "title": "Blade Runner 2049", "poster_path": "/br.jpg"},
+                    {"id": 157336, "title": "Interstellar", "poster_path": "/int.jpg", "release_date": "2014-11-05", "vote_average": 8.4},
+                ]
+            },
+        }
+        detail = main.detail_from_tmdb(data, "movie", lang="en")
+        self.assertIsNotNone(detail["collection"])
+        self.assertEqual(detail["collection"]["name"], "Dune Collection")
+        self.assertEqual([p["id"] for p in detail["collection"]["parts"]], [438631, 693134])
+        self.assertEqual([r["id"] for r in detail["recommendations"]], [335984, 157336])
 
     def test_player_endpoint_returns_multi_providers(self):
         res = main.player()

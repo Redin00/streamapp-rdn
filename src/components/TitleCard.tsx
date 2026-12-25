@@ -5,10 +5,18 @@ import { Star } from "lucide-react";
 import { getBackTargetFromLocation } from "@/lib/navigation";
 import type { TitleSummary } from "@/lib/streaming/types";
 
-export function TitleCard({ title, badge }: { title: TitleSummary; badge?: string | undefined }) {
+export function TitleCard({
+  title,
+  badge,
+  backTo,
+}: {
+  title: TitleSummary;
+  badge?: string | undefined;
+  backTo?: string | undefined;
+}) {
   const { t } = useTranslation();
   const location = useLocation();
-  const from = getBackTargetFromLocation(location);
+  const from = backTo ?? getBackTargetFromLocation(location);
   return (
     <Link
       to="/title/$id"

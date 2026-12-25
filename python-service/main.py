@@ -43,7 +43,7 @@ Run:
 import asyncio
 import concurrent.futures
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 import logging
 import os
@@ -56,18 +56,20 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Path as FastAPIPath, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from auth import bootstrap_admin, require_admin
+from auth import bootstrap_admin, current_account, require_admin
 from auth import router as auth_router
 from db import (
     clear_db_cache,
+    connect,
     get_db_cache,
     get_setting,
     init_db,
+    parse_snapshot,
     set_db_cache,
     set_setting,
 )
@@ -773,6 +775,56 @@ def _fetch_season_episodes(tmdb_id: int, s_num: int, lang: str = "it") -> List[D
         return []
 
 
+def _fetch_collection(collection_id: int, lang: str = "it") -> Optional[Dict[str, Any]]:
+    """Fetch a movie collection/saga from TMDB with parts sorted chronologically."""
+    tmdb_lang = _tmdb_language(lang)
+
+    def load_collection() -> Optional[Dict[str, Any]]:
+        coll = tmdb_get(f"/collection/{collection_id}", {"language": tmdb_lang})
+        raw_parts = coll.get("parts") or []
+        parts = [
+            (r.get("release_date") or "", summary_from_tmdb(r, default_type="movie", lang=lang))
+            for r in raw_parts
+            if isinstance(r, dict) and r.get("id")
+        ]
+        parts.sort(key=lambda item: (item[0] == "", item[0], item[1]["year"]))
+        return {
+            "id": int(coll.get("id") or collection_id),
+            "name": coll.get("name") or "",
+            "parts": [p for _, p in parts],
+        }
+
+    try:
+        return cached(f"collection:{lang}:{collection_id}", load_collection, ttl=86400)
+    except Exception as exc:
+        log.warning("Could not fetch collection %d: %s", collection_id, exc)
+        return None
+
+
+def _build_recommendations(
+    data: Dict[str, Any], media_type: str, self_id: int, lang: str = "it", limit: int = 12
+) -> List[Dict[str, Any]]:
+    """Merge TMDB recommendations and similar titles, deduplicated and excluding self."""
+    raw_recs = (data.get("recommendations") or {}).get("results") or []
+    raw_sim = (data.get("similar") or {}).get("results") or []
+    items: List[Dict[str, Any]] = []
+    seen: Set[int] = {self_id}
+    for r in [*raw_recs, *raw_sim]:
+        if not isinstance(r, dict):
+            continue
+        rid = int(r.get("id") or 0)
+        if not rid or rid in seen:
+            continue
+        if not r.get("poster_path"):
+            continue
+        r_type = r.get("media_type") if r.get("media_type") in ("movie", "tv") else media_type
+        seen.add(rid)
+        items.append(summary_from_tmdb(r, default_type=r_type, lang=lang))
+        if len(items) >= limit:
+            break
+    return items
+
+
 def detail_from_tmdb(
     data: Dict[str, Any], media_type: str, lang: str = "it"
 ) -> Dict[str, Any]:
@@ -790,11 +842,85 @@ def detail_from_tmdb(
 
     genres = [g.get("name") for g in data.get("genres") or [] if g.get("name")]
 
-    cast = [
-        c.get("name")
-        for c in (data.get("credits", {}).get("cast") or [])[:15]
-        if c.get("name")
-    ]
+    raw_cast = (data.get("credits") or {}).get("cast") or []
+    cast = [c.get("name") for c in raw_cast[:15] if c.get("name")]
+    cast_people: List[Dict[str, Any]] = []
+    for c in raw_cast[:15]:
+        if not isinstance(c, dict) or not c.get("id") or not c.get("name"):
+            continue
+        p_path = c.get("profile_path")
+        cast_people.append(
+            {
+                "id": int(c["id"]),
+                "name": str(c["name"]),
+                "character": str(c.get("character") or ""),
+                "profileUrl": f"https://image.tmdb.org/t/p/w185{p_path}" if p_path else "",
+            }
+        )
+
+    directors: List[Dict[str, Any]] = []
+    seen_directors: Set[int] = set()
+    raw_crew = (data.get("credits") or {}).get("crew") or []
+    if media_type == "movie":
+        for c in raw_crew:
+            if not isinstance(c, dict) or c.get("job") != "Director":
+                continue
+            cid = int(c.get("id") or 0)
+            if not cid or cid in seen_directors or not c.get("name"):
+                continue
+            seen_directors.add(cid)
+            p_path = c.get("profile_path")
+            directors.append(
+                {
+                    "id": cid,
+                    "name": str(c["name"]),
+                    "job": "Director",
+                    "profileUrl": f"https://image.tmdb.org/t/p/w185{p_path}" if p_path else "",
+                }
+            )
+            if len(directors) >= 5:
+                break
+    else:
+        for c in data.get("created_by") or []:
+            if not isinstance(c, dict):
+                continue
+            cid = int(c.get("id") or 0)
+            if not cid or cid in seen_directors or not c.get("name"):
+                continue
+            seen_directors.add(cid)
+            p_path = c.get("profile_path")
+            directors.append(
+                {
+                    "id": cid,
+                    "name": str(c["name"]),
+                    "job": "Creator",
+                    "profileUrl": f"https://image.tmdb.org/t/p/w185{p_path}" if p_path else "",
+                }
+            )
+            if len(directors) >= 5:
+                break
+        if not directors:
+            for target_job in ("Director", "Series Director", "Executive Producer"):
+                for c in raw_crew:
+                    if not isinstance(c, dict) or c.get("job") != target_job:
+                        continue
+                    cid = int(c.get("id") or 0)
+                    if not cid or cid in seen_directors or not c.get("name"):
+                        continue
+                    seen_directors.add(cid)
+                    p_path = c.get("profile_path")
+                    directors.append(
+                        {
+                            "id": cid,
+                            "name": str(c["name"]),
+                            "job": target_job,
+                            "profileUrl": f"https://image.tmdb.org/t/p/w185{p_path}" if p_path else "",
+                        }
+                    )
+                    if len(directors) >= 5:
+                        break
+                if directors:
+                    break
 
     trailer_url = None
     for v in data.get("videos", {}).get("results") or []:
@@ -837,6 +963,14 @@ def detail_from_tmdb(
         if not runtime and data.get("episode_run_time"):
             runtime = data["episode_run_time"][0]
 
+    collection: Optional[Dict[str, Any]] = None
+    if media_type == "movie":
+        coll_meta = data.get("belongs_to_collection")
+        if isinstance(coll_meta, dict) and coll_meta.get("id"):
+            collection = _fetch_collection(int(coll_meta["id"]), lang=lang)
+
+    recommendations = _build_recommendations(data, media_type, tmdb_id, lang=lang, limit=12)
+
     slug = f"{tmdb_id}-{media_type}-{_slugify(title)}" if title else f"{tmdb_id}-{media_type}"
 
     return {
@@ -855,10 +989,14 @@ def detail_from_tmdb(
         "runtime": runtime or 0,
         "status": "Series" if media_type == "tv" else (data.get("status") or "Released"),
         "cast": cast,
+        "castPeople": cast_people,
+        "directors": directors,
         "trailerUrl": trailer_url,
         "tmdbId": tmdb_id,
         "imdbId": imdb_id,
         "seasons": seasons,
+        "collection": collection,
+        "recommendations": recommendations,
     }
 
 
@@ -1384,6 +1522,8 @@ def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
         raise HTTPException(status_code=400, detail="Invalid title id")
     tmdb_lang = _tmdb_language(lang)
 
+    append_fields = "credits,videos,external_ids,recommendations,similar"
+
     def load():
         match = re.match(r"^(\d+)(?:-(movie|tv))?", content_id.strip())
         if not match:
@@ -1395,7 +1535,7 @@ def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
         if inferred_type in ("movie", "tv"):
             data = tmdb_get(
                 f"/{inferred_type}/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
+                {"append_to_response": append_fields, "language": tmdb_lang},
             )
             return detail_from_tmdb(data, inferred_type, lang=lang)
 
@@ -1403,13 +1543,13 @@ def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
         if tmdb_id in _vixsrc_tv and tmdb_id not in _vixsrc_movies:
             data = tmdb_get(
                 f"/tv/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
+                {"append_to_response": append_fields, "language": tmdb_lang},
             )
             return detail_from_tmdb(data, "tv", lang=lang)
         if tmdb_id in _vixsrc_movies and tmdb_id not in _vixsrc_tv:
             data = tmdb_get(
                 f"/movie/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
+                {"append_to_response": append_fields, "language": tmdb_lang},
             )
             return detail_from_tmdb(data, "movie", lang=lang)
 
@@ -1419,14 +1559,14 @@ def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
         try:
             m_data = tmdb_get(
                 f"/movie/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
+                {"append_to_response": append_fields, "language": tmdb_lang},
             )
         except Exception:
             pass
         try:
             t_data = tmdb_get(
                 f"/tv/{tmdb_id}",
-                {"append_to_response": "credits,videos,external_ids", "language": tmdb_lang},
+                {"append_to_response": append_fields, "language": tmdb_lang},
             )
         except Exception:
             pass
@@ -1461,6 +1601,258 @@ def title(content_id: str, lang: str = Query("it", pattern="^(it|en)$")):
     except Exception:
         log.exception("title %r failed", content_id)
         raise HTTPException(status_code=404, detail="Title not found")
+
+
+_PERSON_CREW_JOBS = frozenset(
+    {"Director", "Creator", "Writer", "Screenplay", "Producer", "Executive Producer"}
+)
+
+
+@app.get("/person/{person_id}", dependencies=[Depends(limit_requests("person_detail", 90, 60.0))])
+def person_detail(
+    person_id: int = FastAPIPath(..., ge=1, le=2_147_483_647),
+    lang: str = Query("it", pattern="^(it|en)$"),
+):
+    """Fetch actor/director profile, localized biography (EN fallback), and deduplicated filmography."""
+    tmdb_lang = _tmdb_language(lang)
+
+    def load():
+        data = tmdb_get(
+            f"/person/{person_id}",
+            {"append_to_response": "combined_credits", "language": tmdb_lang},
+        )
+        biography = str(data.get("biography") or "").strip()
+        if lang == "it" and not biography:
+            try:
+                en_data = tmdb_get(f"/person/{person_id}", {"language": "en-US"})
+                biography = str(en_data.get("biography") or "").strip()
+            except Exception:
+                pass
+
+        combined = data.get("combined_credits") or {}
+        by_key: Dict[Tuple[str, int], Dict[str, Any]] = {}
+
+        def _ensure_entry(raw: Dict[str, Any], r_type: str, rid: int) -> Dict[str, Any]:
+            key = (r_type, rid)
+            existing = by_key.get(key)
+            if existing is not None:
+                return existing
+            summary = summary_from_tmdb(raw, default_type=r_type, lang=lang)
+            entry = {
+                **summary,
+                "character": "",
+                "job": "",
+                "departments": [],
+                "popularity": float(raw.get("popularity") or 0.0),
+            }
+            by_key[key] = entry
+            return entry
+
+        for raw in combined.get("cast") or []:
+            if not isinstance(raw, dict) or not raw.get("poster_path"):
+                continue
+            r_type = raw.get("media_type")
+            if r_type not in ("movie", "tv"):
+                continue
+            rid = int(raw.get("id") or 0)
+            if not rid:
+                continue
+            entry = _ensure_entry(raw, r_type, rid)
+            if "acting" not in entry["departments"]:
+                entry["departments"].append("acting")
+            char = str(raw.get("character") or "").strip()
+            if char and not entry["character"]:
+                entry["character"] = char
+
+        for raw in combined.get("crew") or []:
+            if not isinstance(raw, dict) or not raw.get("poster_path"):
+                continue
+            r_type = raw.get("media_type")
+            if r_type not in ("movie", "tv"):
+                continue
+            rid = int(raw.get("id") or 0)
+            if not rid:
+                continue
+            job = str(raw.get("job") or "").strip()
+            dept = str(raw.get("department") or "").strip()
+            if job not in _PERSON_CREW_JOBS and dept != "Directing":
+                continue
+            entry = _ensure_entry(raw, r_type, rid)
+            mapped_dept = "directing" if (job == "Director" or dept == "Directing") else "crew"
+            if mapped_dept not in entry["departments"]:
+                entry["departments"].append(mapped_dept)
+            if job and (not entry["job"] or job == "Director"):
+                entry["job"] = job
+
+        credits_list = sorted(
+            by_key.values(),
+            key=lambda item: (-float(item["popularity"]), -int(item["year"] or 0)),
+        )[:60]
+
+        profile_path = data.get("profile_path")
+        return {
+            "id": int(data.get("id") or person_id),
+            "name": str(data.get("name") or ""),
+            "biography": biography,
+            "birthday": data.get("birthday") or None,
+            "deathday": data.get("deathday") or None,
+            "placeOfBirth": data.get("place_of_birth") or None,
+            "knownForDepartment": str(data.get("known_for_department") or ""),
+            "profileUrl": f"https://image.tmdb.org/t/p/w500{profile_path}" if profile_path else "",
+            "credits": credits_list,
+        }
+
+    try:
+        return cached(f"person:{lang}:{person_id}", load, ttl=86400)
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("person %d failed", person_id)
+        raise HTTPException(status_code=404, detail="Person not found")
+
+
+def _parse_iso_date(raw: Any) -> Optional[date]:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw.strip()[:10])
+    except ValueError:
+        return None
+
+
+@app.get("/upcoming", dependencies=[Depends(limit_requests("upcoming", 30, 60.0))])
+def upcoming_releases(
+    lang: str = Query("it", pattern="^(it|en)$"),
+    account: Dict[str, Any] = Depends(current_account),
+) -> List[Dict[str, Any]]:
+    """Return upcoming episodes and movie releases for the signed-in account's saved/recent titles."""
+    if not TMDB_API_KEY:
+        return []
+    tmdb_lang = _tmdb_language(lang)
+
+    with connect() as conn:
+        lib_rows = conn.execute(
+            "SELECT slug, snapshot FROM library_items WHERE account_id = ? ORDER BY added_at DESC LIMIT 40",
+            (account["id"],),
+        ).fetchall()
+        hist_rows = conn.execute(
+            """
+            SELECT slug, snapshot, MAX(watched_at) AS last_watched
+            FROM watch_history
+            WHERE account_id = ?
+            GROUP BY slug
+            ORDER BY last_watched DESC
+            LIMIT 30
+            """,
+            (account["id"],),
+        ).fetchall()
+
+    seen: Set[Tuple[str, int]] = set()
+    tv_candidates: List[Tuple[str, int, str]] = []
+    movie_candidates: List[Tuple[str, int, str]] = []
+
+    for row in (*lib_rows, *hist_rows):
+        slug = str(row["slug"])
+        snap = parse_snapshot(row["snapshot"])
+        match = re.match(r"^(\d+)(?:-(movie|tv))?", slug)
+        raw_id = snap.get("id")
+        tmdb_id = int(raw_id) if isinstance(raw_id, (int, float)) and not isinstance(raw_id, bool) and int(raw_id) > 0 else (int(match.group(1)) if match else 0)
+        if not tmdb_id:
+            continue
+        m_type = snap.get("type")
+        if m_type not in ("movie", "tv"):
+            m_type = match.group(2) if match and match.group(2) in ("movie", "tv") else "tv"
+        key = (m_type, tmdb_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        if m_type == "tv":
+            tv_candidates.append((m_type, tmdb_id, slug))
+        else:
+            movie_candidates.append((m_type, tmdb_id, slug))
+
+    candidates = (tv_candidates + movie_candidates)[:24]
+    if not candidates:
+        return []
+
+    def _fetch_meta(cand: Tuple[str, int, str]) -> Tuple[Tuple[str, int, str], Optional[Dict[str, Any]]]:
+        m_type, tmdb_id, _ = cand
+        try:
+            meta = cached(
+                f"upcoming_meta:{lang}:{m_type}:{tmdb_id}",
+                lambda: tmdb_get(f"/{m_type}/{tmdb_id}", {"language": tmdb_lang}),
+                ttl=21600,
+            )
+            return cand, meta
+        except Exception as exc:
+            log.debug("upcoming meta fetch failed for %s %d: %s", m_type, tmdb_id, exc)
+            return cand, None
+
+    today = datetime.now(timezone.utc).date()
+    results: List[Dict[str, Any]] = []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+        for (m_type, tmdb_id, cand_slug), meta in executor.map(_fetch_meta, candidates):
+            if not isinstance(meta, dict):
+                continue
+            title_name = str(meta.get("name") or meta.get("title") or "").strip()
+            poster_path = meta.get("poster_path")
+            backdrop_path = meta.get("backdrop_path")
+            poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else ""
+            backdrop_url = (
+                f"https://image.tmdb.org/t/p/w780{backdrop_path}" if backdrop_path else poster_url
+            )
+            slug = (
+                f"{tmdb_id}-{m_type}-{_slugify(title_name)}" if title_name else cand_slug
+            )
+            if m_type == "tv":
+                nxt = meta.get("next_episode_to_air")
+                if not isinstance(nxt, dict):
+                    continue
+                air_str = str(nxt.get("air_date") or "").strip()
+                air_date = _parse_iso_date(air_str)
+                if air_date is None or air_date < today:
+                    continue
+                results.append(
+                    {
+                        "id": tmdb_id,
+                        "slug": slug,
+                        "name": title_name,
+                        "type": "tv",
+                        "posterUrl": poster_url,
+                        "backdropUrl": backdrop_url,
+                        "airDate": air_date.isoformat(),
+                        "daysUntil": (air_date - today).days,
+                        "season": int(nxt.get("season_number") or 0),
+                        "episode": int(nxt.get("episode_number") or 0),
+                        "episodeName": str(nxt.get("name") or ""),
+                        "status": str(meta.get("status") or ""),
+                    }
+                )
+            else:
+                rel_str = str(meta.get("release_date") or "").strip()
+                rel_date = _parse_iso_date(rel_str)
+                if rel_date is None or rel_date < today:
+                    continue
+                results.append(
+                    {
+                        "id": tmdb_id,
+                        "slug": slug,
+                        "name": title_name,
+                        "type": "movie",
+                        "posterUrl": poster_url,
+                        "backdropUrl": backdrop_url,
+                        "airDate": rel_date.isoformat(),
+                        "daysUntil": (rel_date - today).days,
+                        "season": 0,
+                        "episode": 0,
+                        "episodeName": "",
+                        "status": str(meta.get("status") or ""),
+                    }
+                )
+
+    results.sort(key=lambda item: (item["daysUntil"], item["name"].lower()))
+    return results
 
 
 @app.get("/stats")

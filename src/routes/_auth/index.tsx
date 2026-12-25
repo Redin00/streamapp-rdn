@@ -1,10 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Film, Tv, Star, Library } from "lucide-react";
-import { useSuspenseQuery, queryOptions } from "@tanstack/react-query";
+import { Film, Tv, Star, Library, Play, X, Info } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useQueryClient, useSuspenseQuery, queryOptions } from "@tanstack/react-query";
 import { useTranslation } from "@/lib/i18n-hook";
 import { TitleCard } from "@/components/TitleCard";
 import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
+import { historyQuery, profileStatsQuery } from "@/lib/auth/queries";
+import type { WatchEntry } from "@/lib/auth/types";
+import { formatWatchPosition, removeWatchMarker } from "@/lib/library.functions";
 import { getLatest, getSourceStatus, getStats, getTrending } from "@/lib/streaming.functions";
 
 const statsQuery = queryOptions({
@@ -49,6 +53,7 @@ export const Route = createFileRoute("/_auth/")({
       context.queryClient.ensureQueryData(trendingQuery(lang)),
       context.queryClient.ensureQueryData(latestQuery(lang)),
       context.queryClient.ensureQueryData(statusQuery),
+      context.queryClient.ensureQueryData(historyQuery),
     ]);
   },
   component: Dashboard,
@@ -76,14 +81,54 @@ function StatCard({
 
 function Dashboard() {
   const { t, locale } = useTranslation();
+  const queryClient = useQueryClient();
   const { browser, adblockActive } = useBrowserInfo();
   const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
+  const [dismissBusy, setDismissBusy] = useState<string | null>(null);
 
   const { data: stats } = useSuspenseQuery(statsQuery);
   const { data: trending } = useSuspenseQuery(trendingQuery(locale));
   const { data: latest } = useSuspenseQuery(latestQuery(locale));
   const { data: status } = useSuspenseQuery(statusQuery);
+  const { data: history } = useSuspenseQuery(historyQuery);
   const hero = trending[0];
+
+  const continueWatching = useMemo(() => {
+    const items: WatchEntry[] = [];
+    const seen = new Set<string>();
+    for (const entry of history ?? []) {
+      if (entry.marker <= 0) continue;
+      if (seen.has(entry.slug)) continue;
+      seen.add(entry.slug);
+      items.push(entry);
+      if (items.length >= 8) break;
+    }
+    return items;
+  }, [history]);
+
+  async function dismissContinue(entry: WatchEntry) {
+    const key = `${entry.slug}:${entry.season}:${entry.episode}`;
+    setDismissBusy(key);
+    const res = await removeWatchMarker({
+      data: { slug: entry.slug, season: entry.season, episode: entry.episode },
+    });
+    setDismissBusy(null);
+    if (res.ok) {
+      queryClient.setQueryData<typeof history>(
+        historyQuery.queryKey,
+        (current) =>
+          current?.map((item) =>
+            item.slug === entry.slug &&
+            item.season === entry.season &&
+            item.episode === entry.episode
+              ? { ...item, marker: 0 }
+              : item,
+          ) ?? null,
+      );
+      void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+    }
+  }
 
   return (
     <div className="space-y-8 md:space-y-12">
@@ -121,6 +166,120 @@ function Dashboard() {
             >
               {t("dashboard_viewAll")}
             </Link>
+          </div>
+        </section>
+      ) : null}
+
+      {continueWatching.length > 0 ? (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-xl font-semibold text-foreground">
+              {t("dashboard_continueWatching")}
+            </h2>
+            <Link
+              to="/library"
+              search={{ tab: "history" }}
+              className="text-xs font-medium text-primary hover:underline"
+            >
+              {t("dashboard_viewAll")}
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {continueWatching.map((entry) => {
+              const runtimeMinutes = entry.title.runtime ?? 0;
+              const pct =
+                runtimeMinutes > 0
+                  ? Math.min(
+                      100,
+                      Math.max(4, Math.round((entry.marker / (runtimeMinutes * 60)) * 100)),
+                    )
+                  : 35;
+              const key = `${entry.slug}:${entry.season}:${entry.episode}`;
+              return (
+                <div
+                  key={key}
+                  className="group overflow-hidden rounded-xl border border-border bg-card transition-colors hover:border-primary/60"
+                >
+                  <Link
+                    to="/watch/$id"
+                    params={{ id: entry.slug }}
+                    search={{
+                      ...(entry.season > 0 || entry.episode > 0
+                        ? { s: entry.season, e: entry.episode }
+                        : {}),
+                      from: "/",
+                    }}
+                    className="relative block aspect-video overflow-hidden bg-muted"
+                  >
+                    <img
+                      src={entry.title.backdropUrl || entry.title.posterUrl}
+                      alt={entry.title.name}
+                      loading="lazy"
+                      className="size-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                    {entry.season > 0 || entry.episode > 0 ? (
+                      <span className="absolute left-2 top-2 rounded-md bg-background/85 px-2 py-0.5 text-[11px] font-semibold text-foreground backdrop-blur">
+                        S{entry.season} E{entry.episode}
+                      </span>
+                    ) : null}
+                    <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100">
+                      <span className="flex size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg">
+                        <Play className="size-5 fill-current pl-0.5" />
+                      </span>
+                    </span>
+                    <div className="absolute inset-x-0 bottom-0 h-1 bg-black/50">
+                      <div
+                        className="h-full bg-primary transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </Link>
+                  <div className="flex items-center justify-between gap-2 p-3">
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        to="/watch/$id"
+                        params={{ id: entry.slug }}
+                        search={{
+                          ...(entry.season > 0 || entry.episode > 0
+                            ? { s: entry.season, e: entry.episode }
+                            : {}),
+                          from: "/",
+                        }}
+                        className="block truncate text-sm font-semibold text-card-foreground hover:text-primary"
+                      >
+                        {entry.title.name}
+                      </Link>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {formatWatchPosition(entry.marker)} {t("watch_watched")}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Link
+                        to="/title/$id"
+                        params={{ id: entry.slug }}
+                        search={{ from: "/" }}
+                        className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        title={t("title_details")}
+                        aria-label={t("title_details")}
+                      >
+                        <Info className="size-3.5" />
+                      </Link>
+                      <button
+                        type="button"
+                        disabled={dismissBusy === key}
+                        onClick={() => void dismissContinue(entry)}
+                        className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                        title={t("watch_removeProgress")}
+                        aria-label={t("watch_removeProgress")}
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       ) : null}

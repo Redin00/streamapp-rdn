@@ -18,8 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import main
 from auth import create_session, hash_password
 from db import clean_snapshot, connect, now, parse_snapshot
+import security
 from security import (
     create_ws_ticket,
+    extract_client_ip,
     is_safe_public_hostname,
     rate_limiter,
     resolve_safe_upload_path,
@@ -437,3 +439,93 @@ class TestWAFAndAdvancedSecurity:
                     headers={"Origin": "https://evil.attacker.example"},
                 ):
                     pass
+
+    def test_extract_client_ip_blocks_spoofing_and_picks_rightmost_global(self):
+        # Untrusted direct remote client must ignore all forwarded headers
+        with patch.dict("os.environ", {"SC_TRUST_PROXY": "0"}):
+            assert (
+                extract_client_ip(
+                    "198.51.100.42",
+                    {
+                        "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+                        "x-real-ip": "8.8.8.8",
+                        "cf-connecting-ip": "9.9.9.9",
+                    },
+                )
+                == "198.51.100.42"
+            )
+            # IPv4-mapped IPv6 gets normalized
+            assert extract_client_ip("::ffff:198.51.100.7", {}) == "198.51.100.7"
+
+        # Trusted proxy picks rightmost global IP from XFF (ignores attacker-spoofed 1.1.1.1)
+        # Note: 93.184.216.34 is used because Python's ipaddress marks RFC 5737 TEST-NET ranges as private.
+        with patch.dict("os.environ", {"SC_TRUST_PROXY": "1"}):
+            assert (
+                extract_client_ip(
+                    "10.0.0.2",
+                    {"x-forwarded-for": "1.1.1.1, 93.184.216.34, 10.0.0.1"},
+                )
+                == "93.184.216.34"
+            )
+            # Malformed IP headers are rejected safely
+            assert (
+                extract_client_ip(
+                    "10.0.0.2",
+                    {"x-real-ip": "not-an-ip;drop", "cf-connecting-ip": "999.999.999.999"},
+                )
+                == "10.0.0.2"
+            )
+
+    def test_waf_blocks_extended_xss_events_without_false_positives(self):
+        for payload in ("<details ontoggle=alert(1)>", "<div onpointerenter=alert(1)>"):
+            res = client.get("/search", params={"q": payload})
+            assert res.status_code == 403
+            assert res.headers.get("X-WAF-Block") == "xss"
+
+        assert client.get("/search", params={"q": "Once Upon a Time"}).status_code != 403
+        assert client.get("/health", params={"one": "1"}).status_code == 200
+
+    def test_new_private_endpoints_include_no_store_cache_header(self):
+        _, session_token = _ensure_test_user("CacheHeaderUser")
+        headers = {"Authorization": f"Bearer {session_token}"}
+        for path in ("/watched", "/lists", "/profile/stats", "/upcoming"):
+            res = client.get(path, headers=headers)
+            assert res.status_code == 200, f"Unexpected status on {path}: {res.status_code}"
+            cc = (res.headers.get("Cache-Control") or "").lower()
+            assert "no-store" in cc, f"Missing no-store on {path}: {cc!r}"
+
+    def test_waf_and_rate_limiter_enforce_memory_bounds(self):
+        with patch.object(security, "MAX_TRACKED_KEYS", 10):
+            waf_engine.clear()
+            for i in range(25):
+                waf_engine.record_strike(f"203.0.113.{i}", "recon-path", "/.env")
+            assert len(waf_engine._strikes) <= 10
+
+            rate_limiter.clear()
+            rate_limiter.enabled_in_tests = True
+            try:
+                for i in range(25):
+                    fake_req = MagicMock()
+                    fake_req.client.host = f"203.0.113.{i}"
+                    fake_req.headers = {}
+                    rate_limiter.check(fake_req, "memtest", 100, 60.0)
+                assert len(rate_limiter._hits) <= 10
+            finally:
+                rate_limiter.enabled_in_tests = False
+                rate_limiter.clear()
+
+    def test_library_write_rate_limit_enforces_429(self):
+        _, session_token = _ensure_test_user("WriteLimitUser")
+        headers = {"Authorization": f"Bearer {session_token}"}
+        rate_limiter.clear()
+        rate_limiter.enabled_in_tests = True
+        try:
+            statuses = []
+            for _ in range(95):
+                # Invalid body still consumes write rate-limit bucket (FastAPI runs deps before? Actually check status)
+                res = client.delete("/library/nonexistent-slug", headers=headers)
+                statuses.append(res.status_code)
+            assert 429 in statuses
+        finally:
+            rate_limiter.enabled_in_tests = False
+            rate_limiter.clear()

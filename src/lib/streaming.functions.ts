@@ -5,6 +5,7 @@ import { forwardClientIp } from "./service";
 import type {
   CataloguePage,
   LibraryStats,
+  PersonDetail,
   PlayerConfig,
   StreamSource,
   TitleDetail,
@@ -139,6 +140,20 @@ export const getTitle = createServerFn({ method: "GET" })
       await upstream<TitleDetail>(
         `/title/${encodeURIComponent(data.id)}?lang=${encodeURIComponent(data.lang)}`,
       ),
+  );
+
+export const getPerson = createServerFn({ method: "GET" })
+  .validator((data) =>
+    z
+      .object({
+        id: z.coerce.number().int().positive(),
+        lang: z.enum(["it", "en"]).default("it"),
+      })
+      .parse(data),
+  )
+  .handler(
+    async ({ data }): Promise<PersonDetail | null> =>
+      await upstream<PersonDetail>(`/person/${data.id}?lang=${encodeURIComponent(data.lang)}`),
   );
 
 export const getPlayerConfig = createServerFn({ method: "GET" }).handler(

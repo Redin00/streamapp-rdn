@@ -17,6 +17,7 @@ import { Route as AuthAdminRouteImport } from './routes/_auth/admin'
 import { Route as AuthBrowseRouteImport } from './routes/_auth/browse'
 import { Route as AuthLibraryRouteImport } from './routes/_auth/library'
 import { Route as AuthSearchRouteImport } from './routes/_auth/search'
+import { Route as AuthPersonIdRouteImport } from './routes/_auth/person.$id'
 import { Route as AuthTitleIdRouteImport } from './routes/_auth/title.$id'
 import { Route as AuthWatchIdRouteImport } from './routes/_auth/watch.$id'
 
@@ -59,6 +60,11 @@ const AuthSearchRoute = AuthSearchRouteImport.update({
   path: '/search',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthPersonIdRoute = AuthPersonIdRouteImport.update({
+  id: '/person/$id',
+  path: '/person/$id',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthTitleIdRoute = AuthTitleIdRouteImport.update({
   id: '/title/$id',
   path: '/title/$id',
@@ -78,6 +84,7 @@ export interface FileRoutesByFullPath {
   '/browse': typeof AuthBrowseRoute
   '/library': typeof AuthLibraryRoute
   '/search': typeof AuthSearchRoute
+  '/person/$id': typeof AuthPersonIdRoute
   '/title/$id': typeof AuthTitleIdRoute
   '/watch/$id': typeof AuthWatchIdRoute
 }
@@ -89,6 +96,7 @@ export interface FileRoutesByTo {
   '/library': typeof AuthLibraryRoute
   '/search': typeof AuthSearchRoute
   '/': typeof AuthIndexRoute
+  '/person/$id': typeof AuthPersonIdRoute
   '/title/$id': typeof AuthTitleIdRoute
   '/watch/$id': typeof AuthWatchIdRoute
 }
@@ -102,6 +110,7 @@ export interface FileRoutesById {
   '/_auth/library': typeof AuthLibraryRoute
   '/_auth/search': typeof AuthSearchRoute
   '/_auth/': typeof AuthIndexRoute
+  '/_auth/person/$id': typeof AuthPersonIdRoute
   '/_auth/title/$id': typeof AuthTitleIdRoute
   '/_auth/watch/$id': typeof AuthWatchIdRoute
 }
@@ -115,6 +124,7 @@ export interface FileRouteTypes {
     | '/browse'
     | '/library'
     | '/search'
+    | '/person/$id'
     | '/title/$id'
     | '/watch/$id'
   fileRoutesByTo: FileRoutesByTo
@@ -126,6 +136,7 @@ export interface FileRouteTypes {
     | '/library'
     | '/search'
     | '/'
+    | '/person/$id'
     | '/title/$id'
     | '/watch/$id'
   id:
@@ -138,6 +149,7 @@ export interface FileRouteTypes {
     | '/_auth/library'
     | '/_auth/search'
     | '/_auth/'
+    | '/_auth/person/$id'
     | '/_auth/title/$id'
     | '/_auth/watch/$id'
   fileRoutesById: FileRoutesById
@@ -206,6 +218,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSearchRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/person/$id': {
+      id: '/_auth/person/$id'
+      path: '/person/$id'
+      fullPath: '/person/$id'
+      preLoaderRoute: typeof AuthPersonIdRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/title/$id': {
       id: '/_auth/title/$id'
       path: '/title/$id'
@@ -229,6 +248,7 @@ interface AuthRouteChildren {
   AuthLibraryRoute: typeof AuthLibraryRoute
   AuthSearchRoute: typeof AuthSearchRoute
   AuthIndexRoute: typeof AuthIndexRoute
+  AuthPersonIdRoute: typeof AuthPersonIdRoute
   AuthTitleIdRoute: typeof AuthTitleIdRoute
   AuthWatchIdRoute: typeof AuthWatchIdRoute
 }
@@ -239,6 +259,7 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthLibraryRoute: AuthLibraryRoute,
   AuthSearchRoute: AuthSearchRoute,
   AuthIndexRoute: AuthIndexRoute,
+  AuthPersonIdRoute: AuthPersonIdRoute,
   AuthTitleIdRoute: AuthTitleIdRoute,
   AuthWatchIdRoute: AuthWatchIdRoute,
 }

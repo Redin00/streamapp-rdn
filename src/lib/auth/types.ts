@@ -64,3 +64,36 @@ export type LoginResult =
 
 /** Shared shape for every write: the admin account routes and the library ones. */
 export type MutationResult<T> = { ok: true; data: T } | { ok: false; message: string };
+
+/** A watched movie (season=0, episode=0) or TV episode. */
+export interface WatchedEpisode {
+  slug: string;
+  season: number;
+  episode: number;
+  durationMinutes: number;
+  watchedAt: number;
+}
+
+/** A user-defined list of saved titles. */
+export interface CustomList {
+  id: number;
+  name: string;
+  description: string;
+  createdAt: number;
+  updatedAt: number;
+  items: LibraryItem[];
+}
+
+/** Per-profile viewing and library statistics. */
+export interface ProfileStats {
+  totalWatchedSeconds: number;
+  totalWatchedHours: number;
+  moviesWatched: number;
+  seriesWatched: number;
+  episodesWatched: number;
+  titlesStarted: number;
+  inProgressCount: number;
+  savedCount: number;
+  listsCount: number;
+  topGenres: { genre: string; count: number }[];
+}
