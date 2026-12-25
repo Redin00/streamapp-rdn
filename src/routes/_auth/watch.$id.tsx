@@ -289,8 +289,12 @@ function WatchPage() {
   const [expAudioOffset, setExpAudioOffset] = useState(0);
   const [expAudioAutoFollow, setExpAudioAutoFollow] = useState(true);
   const [expAudioVideoTime, setExpAudioVideoTime] = useState(0);
-  const [expAudioSeekTick, setExpAudioSeekTick] = useState(0);
+  const [expUserPauseTick, setExpUserPauseTick] = useState(0);
+  const [expUserPlayTick, setExpUserPlayTick] = useState(0);
+  const [expUserSeekTick, setExpUserSeekTick] = useState(0);
   const expLastTimeUpdateAtRef = useRef(0);
+  // Suppresses echo back into ExperimentalAudioOverlay when the overlay itself pauses/seeks/plays BingeAPI
+  const expCommandSuppressUntilRef = useRef(0);
 
   const expOffsetKey = `exp-audio-offset:${id}:${activeSeason?.number ?? 0}:${activeEpisode?.number ?? 0}`;
 
@@ -349,6 +353,48 @@ function WatchPage() {
   const handleExpMuteBinge = useCallback(() => {
     if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+    }
+  }, []);
+
+  const handleExpSyncBingePause = useCallback(() => {
+    if (activeProviderRef.current !== "bingeapi") return;
+    expCommandSuppressUntilRef.current = Date.now() + 2000;
+    if (bingeReadyRef.current) {
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+    }
+  }, []);
+
+  const handleExpSyncBingePlaySeek = useCallback((targetSeconds: number) => {
+    if (activeProviderRef.current !== "bingeapi") return;
+    const safe = Math.max(0, targetSeconds);
+    expCommandSuppressUntilRef.current = Date.now() + 2400;
+    latestSecondsRef.current = safe;
+    setExpAudioVideoTime(safe);
+    if (bingeReadyRef.current) {
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", safe);
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+    } else {
+      pendingBingeSeekRef.current = {
+        time: safe,
+        autoplay: true,
+        attempts: 0,
+        lastSentAt: 0,
+        createdAt: Date.now(),
+      };
+    }
+  }, []);
+
+  const handleExpSyncBingeSeek = useCallback((targetSeconds: number) => {
+    if (activeProviderRef.current !== "bingeapi") return;
+    const safe = Math.max(0, targetSeconds);
+    expCommandSuppressUntilRef.current = Date.now() + 1800;
+    latestSecondsRef.current = safe;
+    setExpAudioVideoTime(safe);
+    if (bingeReadyRef.current) {
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", safe);
     }
   }, []);
 
@@ -2511,7 +2557,9 @@ function WatchPage() {
           scheduleLocalSeekBroadcast(seconds);
           if (expAudioEnabledRef.current) {
             setExpAudioVideoTime(seconds);
-            setExpAudioSeekTick((tk) => tk + 1);
+            if (Date.now() >= expCommandSuppressUntilRef.current) {
+              setExpUserSeekTick((tk) => tk + 1);
+            }
           }
         } else {
           // Do NOT broadcast latestSecondsRef (that is the old pre-seek timestamp);
@@ -2557,6 +2605,9 @@ function WatchPage() {
         scheduleDebouncedPause(curSec);
         if (expAudioEnabledRef.current) {
           setExpAudioVideoTime(curSec);
+          if (Date.now() >= expCommandSuppressUntilRef.current) {
+            setExpUserPauseTick((tk) => tk + 1);
+          }
         }
         return;
       }
@@ -2606,6 +2657,9 @@ function WatchPage() {
             setExpAudioVideoTime(seconds);
           } else if (latestSecondsRef.current !== null) {
             setExpAudioVideoTime(latestSecondsRef.current);
+          }
+          if (Date.now() >= expCommandSuppressUntilRef.current) {
+            setExpUserPlayTick((tk) => tk + 1);
           }
         }
 
@@ -2658,7 +2712,7 @@ function WatchPage() {
         const prevSec = latestSecondsRef.current;
         latestSecondsRef.current = seconds;
         persistMarkerRef.current(seconds, false);
-        if (expAudioEnabledRef.current && Date.now() - expLastTimeUpdateAtRef.current >= 500) {
+        if (expAudioEnabledRef.current && Date.now() - expLastTimeUpdateAtRef.current >= 250) {
           expLastTimeUpdateAtRef.current = Date.now();
           setExpAudioVideoTime(seconds);
         }
@@ -2668,9 +2722,13 @@ function WatchPage() {
           pendingSeekEventAtRef.current > 0 && Date.now() - pendingSeekEventAtRef.current < 2500;
         const jumpedBackward = prevSec !== null && prevSec > 0 && seconds < prevSec - 2.0;
         const jumpedForward = prevSec !== null && seconds > prevSec + 3.5;
-        if (expAudioEnabledRef.current && (jumpedBackward || jumpedForward)) {
+        if (
+          expAudioEnabledRef.current &&
+          (jumpedBackward || jumpedForward) &&
+          Date.now() >= expCommandSuppressUntilRef.current
+        ) {
           setExpAudioVideoTime(seconds);
-          setExpAudioSeekTick((tk) => tk + 1);
+          setExpUserSeekTick((tk) => tk + 1);
         }
         const isNearStartupTarget =
           startup.playingSince > 0 &&
@@ -3332,11 +3390,16 @@ function WatchPage() {
               episode={activeEpisode?.number}
               videoTime={expAudioVideoTime}
               isPlaying={isLocalPlaying && !isPausedByRemote && !isEnded}
-              seekEventTick={expAudioSeekTick}
+              userPauseTick={expUserPauseTick}
+              userPlayTick={expUserPlayTick}
+              userSeekTick={expUserSeekTick}
               offsetSeconds={expAudioOffset}
               autoFollow={expAudioAutoFollow}
               onOffsetChange={handleExpOffsetChange}
               onAutoFollowChange={handleExpAutoFollowChange}
+              onSyncBingePause={handleExpSyncBingePause}
+              onSyncBingePlaySeek={handleExpSyncBingePlaySeek}
+              onSyncBingeSeek={handleExpSyncBingeSeek}
               onRequestMuteBinge={handleExpMuteBinge}
               onDisable={() => {
                 setExpAudioEnabled(false);

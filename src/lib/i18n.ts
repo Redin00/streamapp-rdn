@@ -463,15 +463,17 @@ export const EN = {
   expAudio_title: "Vixsrc Italian Audio Mini-Player",
   expAudio_badge: "Experimental · Not guaranteed",
   expAudio_warning:
-    "Loads the Vixsrc embed directly in your browser for Italian audio while BingeAPI is muted. Because Vixsrc does not expose remote play/seek commands, syncing reloads the mini-player.",
+    "BingeAPI automatically waits for Vixsrc to finish buffering, then locks to Vixsrc's clock. Offset tweaks and drift corrections seek BingeAPI instantly without reloading Vixsrc.",
+  expAudio_waitingVixsrc: "Waiting for Vixsrc to start...",
+  expAudio_startBingeNow: "Start video now",
   expAudio_fetchError: "Vixsrc embed is not available for this title.",
   expAudio_showMini: "Show mini-player",
   expAudio_hideMini: "Hide mini-player",
   expAudio_miniHint:
-    "If your browser blocks autoplay with sound, click Play once inside the mini-player, adjust volume/language if needed, then hide it. Uses extra video bandwidth in the background.",
-  expAudio_autoFollow: "Auto-resync on pause/seek",
+    "BingeAPI stays paused until Vixsrc starts playing. If your browser blocks autoplay, click Play once in the mini-player and BingeAPI will jump to the exact timestamp and start automatically.",
+  expAudio_autoFollow: "Auto-sync lock",
   expAudio_autoFollowHint:
-    "Reloads Vixsrc automatically when you pause, play, or seek in BingeAPI.",
+    "Auto-corrects drift on BingeAPI without reloads and follows pause/seek actions.",
   expAudio_syncNow: "Re-sync now",
   expAudio_disable: "Turn off",
   expAudio_offsetLabel: "Audio offset (seconds)",
@@ -891,15 +893,16 @@ export const IT = {
   expAudio_title: "Mini-Player Audio Italiano (Vixsrc)",
   expAudio_badge: "Sperimentale · Non garantito",
   expAudio_warning:
-    "Carica l'embed di Vixsrc direttamente dal browser per l'audio italiano mentre BingeAPI è in muto. Dato che Vixsrc non espone comandi play/seek remoti, la sincronizzazione ricarica il mini-player.",
+    "BingeAPI mette in pausa automaticamente finché Vixsrc non finisce di caricare, poi si aggancia al secondo esatto di Vixsrc. Offset e correzioni drift spostano BingeAPI all'istante senza ricaricare Vixsrc.",
+  expAudio_waitingVixsrc: "In attesa di Vixsrc...",
+  expAudio_startBingeNow: "Avvia video ora",
   expAudio_fetchError: "Embed Vixsrc non disponibile per questo titolo.",
   expAudio_showMini: "Mostra mini-player",
   expAudio_hideMini: "Nascondi mini-player",
   expAudio_miniHint:
-    "Se il browser blocca l'autoplay con audio, premi Play una volta nel mini-player, regola volume/lingua se serve, poi nascondilo. Consuma banda aggiuntiva in background.",
-  expAudio_autoFollow: "Riallinea su pausa/seek",
-  expAudio_autoFollowHint:
-    "Ricarica automaticamente Vixsrc quando metti in pausa, riprendi o sposti la barra su BingeAPI.",
+    "BingeAPI resta in pausa finché Vixsrc non parte. Se il browser blocca l'autoplay, premi Play una volta nel mini-player: BingeAPI salterà subito al secondo esatto e partirà da solo.",
+  expAudio_autoFollow: "Blocco sync automatico",
+  expAudio_autoFollowHint: "Corregge il drift su BingeAPI senza ricaricare e segue pausa/seek.",
   expAudio_syncNow: "Riallinea ora",
   expAudio_disable: "Disattiva",
   expAudio_offsetLabel: "Offset audio (secondi)",

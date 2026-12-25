@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Eye, EyeOff, FlaskConical, RefreshCw, RotateCcw, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,39 +25,99 @@ export interface ExperimentalAudioOverlayProps {
   episode?: number | undefined;
   videoTime: number;
   isPlaying: boolean;
-  seekEventTick: number;
+  userPauseTick: number;
+  userPlayTick: number;
+  userSeekTick: number;
   offsetSeconds: number;
   autoFollow: boolean;
   onOffsetChange: (offset: number) => void;
   onAutoFollowChange: (value: boolean) => void;
+  onSyncBingePause: () => void;
+  onSyncBingePlaySeek: (targetSeconds: number) => void;
+  onSyncBingeSeek: (targetSeconds: number) => void;
   onRequestMuteBinge: () => void;
   onDisable: () => void;
 }
 
-function parseVixTime(raw: unknown): number | null {
-  if (!raw || typeof raw !== "object") return null;
-  const rec = raw as Record<string, unknown>;
-  const candidates: unknown[] = [rec["currentTime"], rec["position"], rec["time"], rec["seconds"]];
-  const dataObj = rec["data"];
-  if (dataObj && typeof dataObj === "object") {
-    const d = dataObj as Record<string, unknown>;
-    candidates.push(d["currentTime"], d["position"], d["time"], d["seconds"]);
-  }
-  const evObj = rec["event"];
-  if (evObj && typeof evObj === "object") {
-    const e = evObj as Record<string, unknown>;
-    candidates.push(e["currentTime"], e["position"], e["time"], e["seconds"]);
-  }
-  for (const val of candidates) {
-    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
-      return val;
-    }
-    if (typeof val === "string") {
-      const n = Number.parseFloat(val);
-      if (Number.isFinite(n) && n >= 0) return n;
-    }
+type SyncPhase = "waiting" | "synced" | "paused";
+
+interface ParsedVixEvent {
+  eventName: string;
+  seconds: number | null;
+  oldState: string;
+}
+
+function toValidSec(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val) && val >= 0) return val;
+  if (typeof val === "string") {
+    const n = Number.parseFloat(val);
+    if (Number.isFinite(n) && n >= 0) return n;
   }
   return null;
+}
+
+function parseVixMessage(raw: unknown): ParsedVixEvent | null {
+  let payload: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      payload = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!payload || typeof payload !== "object") return null;
+  const rec = payload as Record<string, unknown>;
+
+  let eventName = "";
+  let seconds: number | null = null;
+  let oldState = "";
+
+  const dataObj =
+    rec["data"] && typeof rec["data"] === "object"
+      ? (rec["data"] as Record<string, unknown>)
+      : null;
+  const evObj =
+    rec["event"] && typeof rec["event"] === "object"
+      ? (rec["event"] as Record<string, unknown>)
+      : null;
+
+  if (typeof rec["event"] === "string") eventName = rec["event"].toLowerCase();
+  if (!eventName && evObj && typeof evObj["event"] === "string") {
+    eventName = evObj["event"].toLowerCase();
+  }
+  if (!eventName && dataObj && typeof dataObj["event"] === "string") {
+    eventName = dataObj["event"].toLowerCase();
+  }
+  if (!eventName && typeof rec["type"] === "string" && rec["type"] !== "PLAYER_EVENT") {
+    eventName = rec["type"].toLowerCase();
+  }
+
+  const nestedData =
+    dataObj && dataObj["data"] && typeof dataObj["data"] === "object"
+      ? (dataObj["data"] as Record<string, unknown>)
+      : evObj && evObj["data"] && typeof evObj["data"] === "object"
+        ? (evObj["data"] as Record<string, unknown>)
+        : null;
+
+  for (const obj of [nestedData, dataObj, evObj, rec]) {
+    if (!obj) continue;
+    if (!oldState && typeof obj["oldstate"] === "string") {
+      oldState = obj["oldstate"].toLowerCase();
+    }
+    if (seconds === null) {
+      seconds =
+        toValidSec(obj["currentTime"]) ??
+        toValidSec(obj["position"]) ??
+        toValidSec(obj["offset"]) ??
+        toValidSec(obj["time"]) ??
+        toValidSec(obj["seconds"]);
+    }
+  }
+
+  if (!eventName && seconds === null) return null;
+  return { eventName, seconds, oldState };
 }
 
 export function ExperimentalAudioOverlay({
@@ -58,11 +128,16 @@ export function ExperimentalAudioOverlay({
   episode,
   videoTime,
   isPlaying,
-  seekEventTick,
+  userPauseTick,
+  userPlayTick,
+  userSeekTick,
   offsetSeconds,
   autoFollow,
   onOffsetChange,
   onAutoFollowChange,
+  onSyncBingePause,
+  onSyncBingePlaySeek,
+  onSyncBingeSeek,
   onRequestMuteBinge,
   onDisable,
 }: ExperimentalAudioOverlayProps) {
@@ -72,64 +147,82 @@ export function ExperimentalAudioOverlay({
   const [iframeKey, setIframeKey] = useState(0);
   const [offsetDraft, setOffsetDraft] = useState(offsetSeconds.toFixed(1));
   const [vixTime, setVixTime] = useState<number | null>(null);
+  const [phase, setPhase] = useState<SyncPhase>("waiting");
 
-  const latestVideoTimeRef = useRef(videoTime);
+  const latestBingeTimeRef = useRef(videoTime);
   const latestOffsetRef = useRef(offsetSeconds);
-  const latestIsPlayingRef = useRef(isPlaying);
+  const latestVixTimeRef = useRef<number | null>(null);
   const autoFollowRef = useRef(autoFollow);
-  const prevIsPlayingRef = useRef(isPlaying);
-  const prevSeekTickRef = useRef(seekEventTick);
+  const phaseRef = useRef<SyncPhase>("waiting");
+  const iframeMountedAtRef = useRef(Date.now());
+  const expectedStartAtRef = useRef(0);
+  const lastBingeDriftSeekAtRef = useRef(0);
+  const prevVixTimeRef = useRef<number | null>(null);
+  const prevUserPauseTickRef = useRef(userPauseTick);
+  const prevUserPlayTickRef = useRef(userPlayTick);
+  const prevUserSeekTickRef = useRef(userSeekTick);
   const prevOffsetRef = useRef(offsetSeconds);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const offsetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  latestVideoTimeRef.current = videoTime;
+  latestBingeTimeRef.current = videoTime;
   latestOffsetRef.current = offsetSeconds;
-  latestIsPlayingRef.current = isPlaying;
   autoFollowRef.current = autoFollow;
+  phaseRef.current = phase;
 
-  const [iframeState, setIframeState] = useState<{
-    src: string | null;
-    startAt: number;
-    autoplay: boolean;
-  }>(() => {
+  const [iframeSrc, setIframeSrc] = useState<string | null>(() => {
     const initialStart = Math.max(0, Math.floor(videoTime + offsetSeconds));
-    const url = buildEmbedUrl(player, {
+    expectedStartAtRef.current = initialStart;
+    return buildEmbedUrl(player, {
       tmdbId,
       type,
       season,
       episode,
       startAt: initialStart,
-      autoplay: isPlaying,
+      autoplay: true,
       lang: "it",
       provider: "vixsrc",
     });
-    return { src: url, startAt: initialStart, autoplay: isPlaying };
   });
 
   const activeVixOriginRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!iframeState.src) {
+    if (!iframeSrc) {
       activeVixOriginRef.current = null;
       return;
     }
     try {
-      activeVixOriginRef.current = new URL(iframeState.src).origin;
+      activeVixOriginRef.current = new URL(iframeSrc).origin;
     } catch {
       activeVixOriginRef.current = null;
     }
-  }, [iframeState.src]);
+  }, [iframeSrc]);
 
   useEffect(() => {
     setOffsetDraft(offsetSeconds.toFixed(1));
   }, [offsetSeconds]);
 
-  const reloadVixsrc = useCallback(
-    (forcedAutoplay?: boolean) => {
+  // Pause BingeAPI right away on mount so it waits for Vixsrc to buffer & start
+  useEffect(() => {
+    if (iframeSrc) {
+      onRequestMuteBinge();
+      onSyncBingePause();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const reloadVixsrcAndWait = useCallback(
+    (wantAutoplay: boolean) => {
       const targetStart = Math.max(
         0,
-        Math.floor(latestVideoTimeRef.current + latestOffsetRef.current),
+        Math.floor(latestBingeTimeRef.current + latestOffsetRef.current),
       );
-      const wantAutoplay = forcedAutoplay ?? latestIsPlayingRef.current;
+      expectedStartAtRef.current = targetStart;
+      iframeMountedAtRef.current = Date.now();
+      prevVixTimeRef.current = null;
+      latestVixTimeRef.current = null;
+      setVixTime(null);
+
       const url = buildEmbedUrl(player, {
         tmdbId,
         type,
@@ -140,73 +233,169 @@ export function ExperimentalAudioOverlay({
         lang: "it",
         provider: "vixsrc",
       });
-      setVixTime(null);
-      setIframeState({ src: url, startAt: targetStart, autoplay: wantAutoplay });
+      setIframeSrc(url);
       setIframeKey((k) => k + 1);
-      onRequestMuteBinge();
+
+      if (wantAutoplay) {
+        setPhase("waiting");
+        phaseRef.current = "waiting";
+        onRequestMuteBinge();
+        onSyncBingePause();
+      } else {
+        setPhase("paused");
+        phaseRef.current = "paused";
+      }
     },
-    [player, tmdbId, type, season, episode, onRequestMuteBinge],
+    [player, tmdbId, type, season, episode, onRequestMuteBinge, onSyncBingePause],
   );
 
   // Reset mini-iframe cleanly if title/episode changes while overlay stays open
+  const prevMediaKeyRef = useRef(`${tmdbId}:${type}:${season ?? 0}:${episode ?? 0}`);
   useEffect(() => {
-    reloadVixsrc();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tmdbId, type, season, episode]);
+    const key = `${tmdbId}:${type}:${season ?? 0}:${episode ?? 0}`;
+    if (prevMediaKeyRef.current === key) return;
+    prevMediaKeyRef.current = key;
+    reloadVixsrcAndWait(true);
+  }, [tmdbId, type, season, episode, reloadVixsrcAndWait]);
 
-  // Listen to Vixsrc iframe postMessage events ONLY to show live drift readout
+  // Vixsrc is the clock master: once Vixsrc starts playing, seek+play BingeAPI in exact lockstep,
+  // and smoothly auto-seek BingeAPI (zero reload!) whenever drift exceeds 0.9s.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const expectedOrigin = activeVixOriginRef.current;
       if (!expectedOrigin || event.origin !== expectedOrigin) return;
-      const sec = parseVixTime(event.data);
-      if (sec !== null) {
-        setVixTime(sec);
+      const parsed = parseVixMessage(event.data);
+      if (!parsed) return;
+
+      const { eventName, seconds, oldState } = parsed;
+      const nowMs = Date.now();
+      const sinceMount = nowMs - iframeMountedAtRef.current;
+
+      // Ignore transient 0s reports while newly mounted Vixsrc iframe seeks to startAt
+      if (
+        phaseRef.current === "waiting" &&
+        expectedStartAtRef.current > 3 &&
+        seconds !== null &&
+        seconds < 2 &&
+        sinceMount < 8000
+      ) {
+        return;
+      }
+
+      if (eventName === "pause") {
+        // Ignore blocked-autoplay initial idle pause
+        if (phaseRef.current === "waiting" && oldState === "idle") return;
+        if (phaseRef.current === "synced") {
+          setPhase("paused");
+          phaseRef.current = "paused";
+          onSyncBingePause();
+        }
+        return;
+      }
+
+      if (eventName === "ended" || eventName === "complete") {
+        setPhase("paused");
+        phaseRef.current = "paused";
+        onSyncBingePause();
+        return;
+      }
+
+      const prevVix = prevVixTimeRef.current;
+      const isAdvancing =
+        seconds !== null && prevVix !== null && seconds > prevVix && seconds - prevVix < 4;
+
+      if (seconds !== null) {
+        prevVixTimeRef.current = seconds;
+        latestVixTimeRef.current = seconds;
+        setVixTime(seconds);
+      }
+
+      const startedNow = eventName === "play" || eventName === "playing" || isAdvancing;
+
+      // Lock BingeAPI onto Vixsrc the exact instant Vixsrc actually starts playing
+      if (phaseRef.current !== "synced" && startedNow) {
+        const vixSec = seconds ?? latestVixTimeRef.current ?? expectedStartAtRef.current;
+        const bingeTarget = Math.max(0, vixSec - latestOffsetRef.current);
+        setPhase("synced");
+        phaseRef.current = "synced";
+        lastBingeDriftSeekAtRef.current = nowMs;
+        onSyncBingePlaySeek(bingeTarget);
+        return;
+      }
+
+      // While synced, keep BingeAPI locked to Vixsrc's live clock with zero-reload postMessage seeks
+      if (phaseRef.current === "synced" && seconds !== null && autoFollowRef.current) {
+        const expectedBinge = Math.max(0, seconds - latestOffsetRef.current);
+        const drift = Math.abs(latestBingeTimeRef.current - expectedBinge);
+        const cooldownOk = nowMs - lastBingeDriftSeekAtRef.current >= 2500;
+        if (drift > 0.9 && (cooldownOk || drift > 3.0)) {
+          lastBingeDriftSeekAtRef.current = nowMs;
+          onSyncBingeSeek(expectedBinge);
+        }
       }
     };
+
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [onSyncBingePause, onSyncBingePlaySeek, onSyncBingeSeek]);
 
-  // Debounced auto-reload on BingeAPI play/pause changes when autoFollow is enabled
+  // User genuinely paused BingeAPI -> stop Vixsrc cleanly
   useEffect(() => {
-    if (prevIsPlayingRef.current === isPlaying) return;
-    prevIsPlayingRef.current = isPlaying;
+    if (prevUserPauseTickRef.current === userPauseTick) return;
+    prevUserPauseTickRef.current = userPauseTick;
     if (!autoFollowRef.current) return;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      reloadVixsrc(isPlaying);
-    }, 350);
-  }, [isPlaying, reloadVixsrc]);
+      reloadVixsrcAndWait(false);
+    }, 250);
+  }, [userPauseTick, reloadVixsrcAndWait]);
 
-  // Debounced auto-reload on explicit BingeAPI seek events when autoFollow is enabled
+  // User genuinely resumed BingeAPI -> reload Vixsrc & hold BingeAPI until Vixsrc starts
   useEffect(() => {
-    if (prevSeekTickRef.current === seekEventTick) return;
-    prevSeekTickRef.current = seekEventTick;
+    if (prevUserPlayTickRef.current === userPlayTick) return;
+    prevUserPlayTickRef.current = userPlayTick;
     if (!autoFollowRef.current) return;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      reloadVixsrc();
+      reloadVixsrcAndWait(true);
+    }, 250);
+  }, [userPlayTick, reloadVixsrcAndWait]);
+
+  // User genuinely scrubbed/seeked BingeAPI -> reload Vixsrc at new position & wait for sync
+  useEffect(() => {
+    if (prevUserSeekTickRef.current === userSeekTick) return;
+    prevUserSeekTickRef.current = userSeekTick;
+    if (!autoFollowRef.current) return;
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      reloadVixsrcAndWait(isPlaying || phaseRef.current === "synced");
     }, 450);
-  }, [seekEventTick, reloadVixsrc]);
+  }, [userSeekTick, isPlaying, reloadVixsrcAndWait]);
 
-  // Debounced auto-reload when offset changes (gives slider dragging time to settle)
+  // Instant offset adjustment: seek BingeAPI via postMessage (ZERO Vixsrc reload!)
   useEffect(() => {
     if (prevOffsetRef.current === offsetSeconds) return;
     prevOffsetRef.current = offsetSeconds;
-    if (!autoFollowRef.current) return;
-    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = null;
-      reloadVixsrc();
-    }, 700);
-  }, [offsetSeconds, reloadVixsrc]);
+    const currentVix = latestVixTimeRef.current;
+    if (currentVix === null) return;
+    if (offsetTimerRef.current) clearTimeout(offsetTimerRef.current);
+    offsetTimerRef.current = setTimeout(() => {
+      offsetTimerRef.current = null;
+      const vixNow = latestVixTimeRef.current;
+      if (vixNow === null) return;
+      const bingeTarget = Math.max(0, vixNow - latestOffsetRef.current);
+      lastBingeDriftSeekAtRef.current = Date.now();
+      onSyncBingeSeek(bingeTarget);
+    }, 150);
+  }, [offsetSeconds, onSyncBingeSeek]);
 
   useEffect(() => {
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (offsetTimerRef.current) clearTimeout(offsetTimerRef.current);
     };
   }, []);
 
@@ -225,8 +414,8 @@ export function ExperimentalAudioOverlay({
     onOffsetChange(next);
   };
 
-  const targetSeconds = Math.max(0, videoTime + offsetSeconds);
-  const driftSeconds = vixTime !== null ? vixTime - targetSeconds : null;
+  const expectedBinge = vixTime !== null ? Math.max(0, vixTime - offsetSeconds) : null;
+  const driftSeconds = expectedBinge !== null ? videoTime - expectedBinge : null;
 
   return (
     <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 text-xs">
@@ -239,10 +428,15 @@ export function ExperimentalAudioOverlay({
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
                 {t("expAudio_badge")}
               </span>
-              {vixTime !== null ? (
+              {phase === "waiting" ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400">
+                  <Loader2 className="size-3 animate-spin" />
+                  {t("expAudio_waitingVixsrc")}
+                </span>
+              ) : vixTime !== null ? (
                 <span
                   className={`font-mono text-[11px] font-medium ${
-                    driftSeconds !== null && Math.abs(driftSeconds) > 1.5
+                    driftSeconds !== null && Math.abs(driftSeconds) > 1.2
                       ? "text-amber-400"
                       : "text-emerald-400"
                   }`}
@@ -261,6 +455,28 @@ export function ExperimentalAudioOverlay({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {phase === "waiting" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              onClick={() => {
+                const target = Math.max(
+                  0,
+                  (latestVixTimeRef.current ?? expectedStartAtRef.current) -
+                    latestOffsetRef.current,
+                );
+                setPhase("synced");
+                phaseRef.current = "synced";
+                lastBingeDriftSeekAtRef.current = Date.now();
+                onSyncBingePlaySeek(target);
+              }}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <Play className="size-3 fill-current" />
+              {t("expAudio_startBingeNow")}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -275,7 +491,15 @@ export function ExperimentalAudioOverlay({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => reloadVixsrc()}
+            onClick={() => {
+              if (latestVixTimeRef.current !== null && phaseRef.current === "synced") {
+                const target = Math.max(0, latestVixTimeRef.current - latestOffsetRef.current);
+                lastBingeDriftSeekAtRef.current = Date.now();
+                onSyncBingePlaySeek(target);
+              } else {
+                reloadVixsrcAndWait(true);
+              }
+            }}
             className="h-7 gap-1 px-2 text-xs"
           >
             <RefreshCw className="size-3" />
@@ -294,7 +518,7 @@ export function ExperimentalAudioOverlay({
         </div>
       </div>
 
-      {!iframeState.src ? (
+      {!iframeSrc ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>{t("expAudio_fetchError")}</span>
@@ -312,7 +536,7 @@ export function ExperimentalAudioOverlay({
           <div className="aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-border bg-black sm:w-64">
             <iframe
               key={iframeKey}
-              src={iframeState.src}
+              src={iframeSrc}
               title="Vixsrc Italian audio mini-player"
               className="size-full"
               allow="autoplay; encrypted-media"
@@ -329,7 +553,7 @@ export function ExperimentalAudioOverlay({
       )}
 
       <div className="grid gap-3 border-t border-border/60 pt-3 md:grid-cols-3">
-        {/* Offset controls */}
+        {/* Instant offset controls (seeks BingeAPI without reloading Vixsrc!) */}
         <div className="space-y-1.5 md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t("expAudio_offsetLabel")}</span>
@@ -347,10 +571,10 @@ export function ExperimentalAudioOverlay({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => nudgeOffset(-0.5)}
+                onClick={() => nudgeOffset(-0.2)}
                 className="h-6 px-1.5 text-[11px]"
               >
-                -0.5s
+                -0.2s
               </Button>
               <Input
                 type="text"
@@ -367,10 +591,10 @@ export function ExperimentalAudioOverlay({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => nudgeOffset(0.5)}
+                onClick={() => nudgeOffset(0.2)}
                 className="h-6 px-1.5 text-[11px]"
               >
-                +0.5s
+                +0.2s
               </Button>
               <Button
                 type="button"
@@ -397,7 +621,7 @@ export function ExperimentalAudioOverlay({
             type="range"
             min={-15}
             max={15}
-            step={0.5}
+            step={0.2}
             value={Math.min(15, Math.max(-15, offsetSeconds))}
             onChange={(ev) => onOffsetChange(Number.parseFloat(ev.target.value))}
             className="h-1.5 w-full cursor-pointer accent-amber-400"
