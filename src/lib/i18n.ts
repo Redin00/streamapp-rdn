@@ -465,6 +465,8 @@ export const EN = {
   expAudio_warning:
     "BingeAPI automatically waits for Vixsrc to finish buffering, then locks to Vixsrc's clock. Offset tweaks and drift corrections seek BingeAPI instantly without reloading Vixsrc.",
   expAudio_waitingVixsrc: "Waiting for Vixsrc to start...",
+  expAudio_lockingSync: "Aligning frame...",
+  expAudio_pausedHint: "Paused — press Play on BingeAPI to resume synced Italian audio.",
   expAudio_startBingeNow: "Start video now",
   expAudio_fetchError: "Vixsrc embed is not available for this title.",
   expAudio_showMini: "Show mini-player",
@@ -895,6 +897,10 @@ export const IT = {
   expAudio_warning:
     "BingeAPI mette in pausa automaticamente finché Vixsrc non finisce di caricare, poi si aggancia al secondo esatto di Vixsrc. Offset e correzioni drift spostano BingeAPI all'istante senza ricaricare Vixsrc.",
   expAudio_waitingVixsrc: "In attesa di Vixsrc...",
+  expAudio_lockingSync: "Allineamento al fotogramma...",
+  expAudio_pausedHint:
+    "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",
+  expAudio_pausedHint: "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",
   expAudio_startBingeNow: "Avvia video ora",
   expAudio_fetchError: "Embed Vixsrc non disponibile per questo titolo.",
   expAudio_showMini: "Mostra mini-player",
