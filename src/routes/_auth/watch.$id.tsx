@@ -293,7 +293,7 @@ function WatchPage() {
   const [expAudioAutoFollow, setExpAudioAutoFollow] = useState(true);
   const [expBingeClock, setExpBingeClock] = useState<BingeClockSnapshot>({
     time: 0,
-    updatedAt: 0,
+    telemetryAt: 0,
     isPlaying: false,
   });
   const [expUserPauseTick, setExpUserPauseTick] = useState(0);
@@ -302,7 +302,6 @@ function WatchPage() {
   const expLastTimeUpdateAtRef = useRef(0);
   // Suppresses echo back into ExperimentalAudioOverlay when the overlay itself pauses/seeks/plays BingeAPI
   const expCommandSuppressUntilRef = useRef(0);
-  const expSeekPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const expOffsetKey = `exp-audio-offset:${id}:${activeSeason?.number ?? 0}:${activeEpisode?.number ?? 0}`;
 
@@ -331,11 +330,11 @@ function WatchPage() {
         sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, next ? "mute" : "unmute");
       }
       if (next) {
-        setExpBingeClock({
-          time: latestSecondsRef.current ?? 0,
-          updatedAt: Date.now(),
+        setExpBingeClock((prev) => ({
+          time: latestSecondsRef.current ?? prev.time,
+          telemetryAt: prev.telemetryAt,
           isPlaying: isLocalPlayingRef.current,
-        });
+        }));
       }
       return next;
     });
@@ -370,67 +369,38 @@ function WatchPage() {
 
   const handleExpSyncBingePause = useCallback(() => {
     if (activeProviderRef.current !== "bingeapi") return;
-    if (expSeekPauseTimerRef.current) {
-      clearTimeout(expSeekPauseTimerRef.current);
-      expSeekPauseTimerRef.current = null;
-    }
     expCommandSuppressUntilRef.current = Date.now() + 2000;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
     }
     setExpBingeClock((prev) => ({
-      time: latestSecondsRef.current ?? prev.time,
-      updatedAt: Date.now(),
+      ...prev,
       isPlaying: false,
     }));
   }, []);
 
   const handleExpSyncBingePlay = useCallback(() => {
     if (activeProviderRef.current !== "bingeapi") return;
-    if (expSeekPauseTimerRef.current) {
-      clearTimeout(expSeekPauseTimerRef.current);
-      expSeekPauseTimerRef.current = null;
-    }
     expCommandSuppressUntilRef.current = Date.now() + 2000;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
     }
-    setExpBingeClock((prev) => ({
-      time: latestSecondsRef.current ?? prev.time,
-      updatedAt: Date.now(),
-      isPlaying: true,
-    }));
   }, []);
 
-  const handleExpSyncBingeSeekAndPause = useCallback((targetSeconds: number) => {
+  const handleExpSyncBingeLiveSeek = useCallback((targetSeconds: number) => {
     if (activeProviderRef.current !== "bingeapi") return;
     const safe = Math.max(0, targetSeconds);
-    if (expSeekPauseTimerRef.current) {
-      clearTimeout(expSeekPauseTimerRef.current);
-      expSeekPauseTimerRef.current = null;
-    }
     expCommandSuppressUntilRef.current = Date.now() + 2400;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", safe);
-      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
-      // Guard in case BingeAPI auto-resumes briefly right after seek
-      expSeekPauseTimerRef.current = setTimeout(() => {
-        expSeekPauseTimerRef.current = null;
-        if (expAudioEnabledRef.current && activeProviderRef.current === "bingeapi") {
-          expCommandSuppressUntilRef.current = Math.max(
-            expCommandSuppressUntilRef.current,
-            Date.now() + 1500,
-          );
-          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
-        }
-      }, 180);
+      sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
     } else {
       pendingBingeSeekRef.current = {
         time: safe,
-        autoplay: false,
+        autoplay: true,
         attempts: 0,
         lastSentAt: 0,
         createdAt: Date.now(),
@@ -2598,7 +2568,7 @@ function WatchPage() {
           if (expAudioEnabledRef.current) {
             setExpBingeClock((prev) => ({
               time: seconds,
-              updatedAt: Date.now(),
+              telemetryAt: Date.now(),
               isPlaying: prev.isPlaying,
             }));
             if (Date.now() >= expCommandSuppressUntilRef.current) {
@@ -2650,7 +2620,7 @@ function WatchPage() {
         if (expAudioEnabledRef.current) {
           setExpBingeClock({
             time: curSec,
-            updatedAt: Date.now(),
+            telemetryAt: Date.now(),
             isPlaying: false,
           });
           if (Date.now() >= expCommandSuppressUntilRef.current) {
@@ -2707,7 +2677,7 @@ function WatchPage() {
               : (latestSecondsRef.current ?? 0);
           setExpBingeClock({
             time: playSec,
-            updatedAt: Date.now(),
+            telemetryAt: Date.now(),
             isPlaying: true,
           });
           if (Date.now() >= expCommandSuppressUntilRef.current) {
@@ -2768,7 +2738,7 @@ function WatchPage() {
           expLastTimeUpdateAtRef.current = Date.now();
           setExpBingeClock({
             time: seconds,
-            updatedAt: Date.now(),
+            telemetryAt: Date.now(),
             isPlaying: isLocalPlayingRef.current,
           });
         }
@@ -2785,7 +2755,7 @@ function WatchPage() {
         ) {
           setExpBingeClock({
             time: seconds,
-            updatedAt: Date.now(),
+            telemetryAt: Date.now(),
             isPlaying: isLocalPlayingRef.current,
           });
           setExpUserSeekTick((tk) => tk + 1);
@@ -3458,13 +3428,9 @@ function WatchPage() {
               onAutoFollowChange={handleExpAutoFollowChange}
               onSyncBingePause={handleExpSyncBingePause}
               onSyncBingePlay={handleExpSyncBingePlay}
-              onSyncBingeSeekAndPause={handleExpSyncBingeSeekAndPause}
+              onSyncBingeLiveSeek={handleExpSyncBingeLiveSeek}
               onRequestMuteBinge={handleExpMuteBinge}
               onDisable={() => {
-                if (expSeekPauseTimerRef.current) {
-                  clearTimeout(expSeekPauseTimerRef.current);
-                  expSeekPauseTimerRef.current = null;
-                }
                 setExpAudioEnabled(false);
                 if (bingeReadyRef.current) {
                   sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "unmute");

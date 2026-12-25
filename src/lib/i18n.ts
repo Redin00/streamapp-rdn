@@ -900,7 +900,6 @@ export const IT = {
   expAudio_lockingSync: "Allineamento al fotogramma...",
   expAudio_pausedHint:
     "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",
-  expAudio_pausedHint: "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",
   expAudio_startBingeNow: "Avvia video ora",
   expAudio_fetchError: "Embed Vixsrc non disponibile per questo titolo.",
   expAudio_showMini: "Mostra mini-player",

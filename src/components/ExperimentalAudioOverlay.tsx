@@ -19,7 +19,8 @@ import type { PlayerConfig, TitleType } from "@/lib/streaming/types";
 
 export interface BingeClockSnapshot {
   time: number;
-  updatedAt: number;
+  /** Wall-clock ms of the last REAL postMessage telemetry received from BingeAPI (never faked). */
+  telemetryAt: number;
   isPlaying: boolean;
 }
 
@@ -39,12 +40,12 @@ export interface ExperimentalAudioOverlayProps {
   onAutoFollowChange: (value: boolean) => void;
   onSyncBingePause: () => void;
   onSyncBingePlay: () => void;
-  onSyncBingeSeekAndPause: (targetSeconds: number) => void;
+  onSyncBingeLiveSeek: (targetSeconds: number) => void;
   onRequestMuteBinge: () => void;
   onDisable: () => void;
 }
 
-type SyncPhase = "waiting" | "holding" | "synced" | "paused";
+type SyncPhase = "waiting" | "holding" | "settling" | "synced" | "paused";
 
 interface ParsedVixEvent {
   eventName: string;
@@ -52,10 +53,10 @@ interface ParsedVixEvent {
   oldState: string;
 }
 
-/** Typical ms between sending `play` via postMessage and BingeAPI rendering the next frame. */
-const BINGE_WAKEUP_LEAD_SEC = 0.14;
-/** How far ahead to seek BingeAPI when it falls behind Vixsrc, so Vixsrc walks right into it. */
-const OVERSHOOT_LEAD_SEC = 2.4;
+/** Typical latency between sending `play` via postMessage and BingeAPI rendering the next frame. */
+const BINGE_WAKEUP_LEAD_SEC = 0.16;
+/** How far ahead to live-seek BingeAPI when behind Vixsrc so we can read its real keyframe and pause-hold. */
+const LIVE_OVERSHOOT_LEAD_SEC = 2.6;
 /** How many seconds earlier than BingeAPI's paused time to start Vixsrc on reload. */
 const VIXSRC_PRELOAD_LEAD_SEC = 2;
 
@@ -132,6 +133,13 @@ function parseVixMessage(raw: unknown): ParsedVixEvent | null {
   return { eventName, seconds, oldState };
 }
 
+function formatPreciseTime(sec: number): string {
+  const safe = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+  const base = formatPlaybackTime(Math.floor(safe));
+  const tenths = Math.floor((safe - Math.floor(safe)) * 10);
+  return `${base}.${tenths}`;
+}
+
 export function ExperimentalAudioOverlay({
   player,
   tmdbId,
@@ -148,7 +156,7 @@ export function ExperimentalAudioOverlay({
   onAutoFollowChange,
   onSyncBingePause,
   onSyncBingePlay,
-  onSyncBingeSeekAndPause,
+  onSyncBingeLiveSeek,
   onRequestMuteBinge,
   onDisable,
 }: ExperimentalAudioOverlayProps) {
@@ -158,6 +166,7 @@ export function ExperimentalAudioOverlay({
   const [iframeKey, setIframeKey] = useState(0);
   const [offsetDraft, setOffsetDraft] = useState(offsetSeconds.toFixed(1));
   const [vixTime, setVixTime] = useState<number | null>(null);
+  const [measuredDrift, setMeasuredDrift] = useState<number | null>(null);
   const [phase, setPhase] = useState<SyncPhase>("waiting");
 
   const bingeClockRef = useRef<BingeClockSnapshot>(bingeClock);
@@ -165,14 +174,14 @@ export function ExperimentalAudioOverlay({
   const latestVixClockRef = useRef<{ time: number; updatedAt: number } | null>(null);
   const autoFollowRef = useRef(autoFollow);
   const phaseRef = useRef<SyncPhase>("waiting");
-  // Exact BingeAPI paused timestamp we are waiting for Vixsrc to walk up to
   const holdBingeTimeRef = useRef<number>(bingeClock.time);
   const iframeMountedAtRef = useRef(Date.now());
   const expectedStartAtRef = useRef(0);
+  const settleStartedAtRef = useRef(0);
+  const settleAttemptsRef = useRef(0);
   const syncedSinceRef = useRef(0);
   const lastCorrectionAtRef = useRef(0);
   const driftStreakRef = useRef<{ dir: number; count: number }>({ dir: 0, count: 0 });
-  const overshootCountRef = useRef(0);
   const prevVixTimeRef = useRef<number | null>(null);
   const vixResumedExplicitlyRef = useRef(false);
   const prevUserPauseTickRef = useRef(userPauseTick);
@@ -195,11 +204,11 @@ export function ExperimentalAudioOverlay({
     }
   }, []);
 
-  /** Estimate BingeAPI's current live time by extrapolating from its last telemetry packet. */
+  /** Estimate BingeAPI's current live time by extrapolating from its last REAL telemetry packet. */
   const getLiveBingeTime = useCallback((nowMs: number): number => {
     const snap = bingeClockRef.current;
-    if (!snap.isPlaying || snap.updatedAt <= 0) return snap.time;
-    const ageSec = Math.min(3, Math.max(0, (nowMs - snap.updatedAt) / 1000));
+    if (!snap.isPlaying || snap.telemetryAt <= 0) return snap.time;
+    const ageSec = Math.min(3, Math.max(0, (nowMs - snap.telemetryAt) / 1000));
     return snap.time + ageSec;
   }, []);
 
@@ -211,20 +220,18 @@ export function ExperimentalAudioOverlay({
     return snap.time + ageSec;
   }, []);
 
-  // Refine holdBingeTimeRef if BingeAPI reports its actual post-seek keyframe while holding/waiting
+  // Track BingeAPI's real paused position while waiting for Vixsrc
   useEffect(() => {
     if (phaseRef.current !== "waiting" && phaseRef.current !== "holding") return;
     if (bingeClock.isPlaying) return;
-    if (Math.abs(bingeClock.time - holdBingeTimeRef.current) <= 8) {
+    if (bingeClock.telemetryAt > 0 && Math.abs(bingeClock.time - holdBingeTimeRef.current) <= 8) {
       holdBingeTimeRef.current = bingeClock.time;
     }
-  }, [bingeClock.time, bingeClock.isPlaying]);
+  }, [bingeClock.time, bingeClock.telemetryAt, bingeClock.isPlaying]);
 
   const [iframeSrc, setIframeSrc] = useState<string | null>(() => {
     const pausedBinge = Math.max(0, bingeClock.time);
     holdBingeTimeRef.current = pausedBinge;
-    // Start Vixsrc ~2s BEFORE BingeAPI's paused timestamp so Vixsrc buffers and then walks
-    // right into BingeAPI's hot paused frame -> zero-seek instant unpause!
     const rawStart = pausedBinge + offsetSeconds;
     const initialStart =
       pausedBinge >= 3
@@ -269,149 +276,134 @@ export function ExperimentalAudioOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /**
-   * Release BingeAPI from paused hold with sub-150ms precision (NO seek, NO rebuffer!).
-   */
-  const releaseBingeNow = useCallback(() => {
-    clearReleaseTimer();
-    const nowMs = Date.now();
+  /** Enter calm synced mode once startup error is within ±0.35s (or settle attempts exhausted). */
+  const markFullySynced = useCallback((nowMs: number) => {
     setPhase("synced");
     phaseRef.current = "synced";
     syncedSinceRef.current = nowMs;
     lastCorrectionAtRef.current = nowMs;
     driftStreakRef.current = { dir: 0, count: 0 };
-    overshootCountRef.current = 0;
-    onSyncBingePlay();
-  }, [clearReleaseTimer, onSyncBingePlay]);
+  }, []);
 
   /**
-   * Arm (or refine) the release timer so BingeAPI unpauses the exact millisecond Vixsrc catches up
-   * to `holdBingeTimeRef.current`. If Vixsrc is already past it, overshoot BingeAPI slightly ahead
-   * and hold so Vixsrc walks cleanly into it (eliminates HLS keyframe & seek latency desync!).
+   * Unpause BingeAPI from hold and enter a brief `settling` phase that reads REAL post-release
+   * telemetry from both players and auto-corrects any residual wakeup/keyframe offset!
    */
-  const scheduleOrOvershootHold = useCallback(
-    (vixSec: number, nowMs: number) => {
-      const targetBingeForVix = Math.max(0, vixSec - latestOffsetRef.current);
-      const remainingSec = holdBingeTimeRef.current - targetBingeForVix;
-
-      // Vixsrc is already right at (or within ~0.35s past) BingeAPI's paused frame -> release now!
-      if (remainingSec <= BINGE_WAKEUP_LEAD_SEC && remainingSec >= -0.35) {
-        releaseBingeNow();
-        return;
-      }
-
-      // Vixsrc is ahead of BingeAPI's paused frame -> overshoot BingeAPI +2.4s ahead & hold!
-      if (remainingSec < -0.35) {
-        if (overshootCountRef.current >= 2) {
-          releaseBingeNow();
-          return;
-        }
-        overshootCountRef.current += 1;
-        clearReleaseTimer();
-        const overshootTarget = Math.max(0, targetBingeForVix + OVERSHOOT_LEAD_SEC);
-        holdBingeTimeRef.current = overshootTarget;
-        setPhase("holding");
-        phaseRef.current = "holding";
-        lastCorrectionAtRef.current = nowMs;
-        onSyncBingeSeekAndPause(overshootTarget);
-        // Arm a refined timer as backup so we release cleanly even before next Vixsrc tick
-        const waitMs = Math.max(
-          100,
-          Math.round((OVERSHOOT_LEAD_SEC - BINGE_WAKEUP_LEAD_SEC) * 1000),
-        );
-        releaseTimerRef.current = setTimeout(() => {
-          releaseTimerRef.current = null;
-          if (phaseRef.current === "holding" || phaseRef.current === "waiting") {
-            releaseBingeNow();
-          }
-        }, waitMs);
-        return;
-      }
-
-      // Vixsrc is behind BingeAPI's paused frame -> hold BingeAPI paused and arm exact release timer
-      if (remainingSec > 10) {
-        // Way too far ahead (>10s) -> reposition BingeAPI closer (+2.4s ahead)
-        clearReleaseTimer();
-        const closerTarget = Math.max(0, targetBingeForVix + OVERSHOOT_LEAD_SEC);
-        holdBingeTimeRef.current = closerTarget;
-        setPhase("holding");
-        phaseRef.current = "holding";
-        onSyncBingeSeekAndPause(closerTarget);
-        return;
-      }
-
-      setPhase("holding");
-      phaseRef.current = "holding";
+  const releaseBingeToSettle = useCallback(
+    (skipSettling = false) => {
       clearReleaseTimer();
-      const delayMs = Math.max(0, Math.round((remainingSec - BINGE_WAKEUP_LEAD_SEC) * 1000));
-      if (delayMs <= 40) {
-        releaseBingeNow();
+      const nowMs = Date.now();
+      onSyncBingePlay();
+      if (skipSettling) {
+        markFullySynced(nowMs);
       } else {
-        releaseTimerRef.current = setTimeout(() => {
-          releaseTimerRef.current = null;
-          if (phaseRef.current === "holding" || phaseRef.current === "waiting") {
-            releaseBingeNow();
-          }
-        }, delayMs);
+        setPhase("settling");
+        phaseRef.current = "settling";
+        settleStartedAtRef.current = nowMs;
       }
     },
-    [clearReleaseTimer, onSyncBingeSeekAndPause, releaseBingeNow],
+    [clearReleaseTimer, markFullySynced, onSyncBingePlay],
   );
 
   /**
-   * Align BingeAPI smoothly to Vixsrc's LIVE clock WITHOUT reloading Vixsrc:
-   * - If BingeAPI is ahead -> pause-hold (zero seek, zero rebuffer!)
-   * - If BingeAPI is behind -> seek BingeAPI +2.4s ahead & pause-hold until Vixsrc catches up
+   * Align a RUNNING BingeAPI to Vixsrc's live clock WITHOUT reloading Vixsrc:
+   * - If BingeAPI is AHEAD (`diff > 0.30s`): pure zero-seek `pause-hold` for `diff - wakeupLead`
+   *   (no keyframe snap, no rebuffer, sub-150ms precision!).
+   * - If BingeAPI is BEHIND (`diff < -0.30s`): send a LIVE `seek(expected + 2.6s)` while playing,
+   *   then re-enter `settling` so we read the ACTUAL keyframe BingeAPI landed on and finish with
+   *   one exact zero-seek pause-hold!
    */
-  const alignBingeToLiveVix = useCallback(
+  const alignLiveBinge = useCallback(
     (vixSec: number, bingeSec: number, nowMs: number, force = false) => {
       const expectedBinge = Math.max(0, vixSec - latestOffsetRef.current);
-      const diff = bingeSec - expectedBinge; // >0 means BingeAPI is AHEAD; <0 means BingeAPI is BEHIND
+      const diff = bingeSec - expectedBinge; // >0 = BingeAPI AHEAD, <0 = BingeAPI BEHIND
+      setMeasuredDrift(diff);
 
-      if (!force && Math.abs(diff) <= 0.45) return;
+      if (!force && Math.abs(diff) <= 0.32) {
+        markFullySynced(nowMs);
+        return;
+      }
 
       clearReleaseTimer();
-      overshootCountRef.current = 0;
       driftStreakRef.current = { dir: 0, count: 0 };
       lastCorrectionAtRef.current = nowMs;
 
-      if (diff > 0.25 && diff <= 6.0) {
-        // Zero-seek pause-hold: freeze BingeAPI right here and unpause the exact ms Vixsrc catches up!
+      if (diff > 0.2 && diff <= 7.0) {
+        // BingeAPI is AHEAD -> pure zero-seek pause-hold!
         holdBingeTimeRef.current = bingeSec;
         setPhase("holding");
         phaseRef.current = "holding";
         onSyncBingePause();
         const delayMs = Math.max(0, Math.round((diff - BINGE_WAKEUP_LEAD_SEC) * 1000));
         if (delayMs <= 40) {
-          releaseBingeNow();
+          releaseBingeToSettle();
         } else {
           releaseTimerRef.current = setTimeout(() => {
             releaseTimerRef.current = null;
             if (phaseRef.current === "holding") {
-              releaseBingeNow();
+              releaseBingeToSettle();
             }
           }, delayMs);
         }
       } else {
-        // BingeAPI is behind (or far off): seek slightly AHEAD (+2.4s) & pause-hold!
-        const overshootTarget = Math.max(0, expectedBinge + OVERSHOOT_LEAD_SEC);
-        holdBingeTimeRef.current = overshootTarget;
-        setPhase("holding");
-        phaseRef.current = "holding";
-        onSyncBingeSeekAndPause(overshootTarget);
-        const delayMs = Math.max(
-          100,
-          Math.round((OVERSHOOT_LEAD_SEC - BINGE_WAKEUP_LEAD_SEC) * 1000),
-        );
+        // BingeAPI is BEHIND (or >7s off): seek while PLAYING slightly ahead (+2.6s),
+        // then stay in `settling` so we read BingeAPI's REAL post-seek keyframe and pause-hold cleanly!
+        const liveOvershootTarget = Math.max(0, expectedBinge + LIVE_OVERSHOOT_LEAD_SEC);
+        setPhase("settling");
+        phaseRef.current = "settling";
+        settleStartedAtRef.current = nowMs;
+        onSyncBingeLiveSeek(liveOvershootTarget);
+      }
+    },
+    [
+      clearReleaseTimer,
+      markFullySynced,
+      onSyncBingeLiveSeek,
+      onSyncBingePause,
+      releaseBingeToSettle,
+    ],
+  );
+
+  /**
+   * While BingeAPI is paused waiting for Vixsrc to start:
+   * - If Vixsrc is behind BingeAPI's paused frame (normal case thanks to 2s preload): arm exact timer.
+   * - If Vixsrc is already at or past BingeAPI's paused frame: release BingeAPI immediately and let
+   *   `settling` measure the true live error and live-seek + pause-hold cleanly!
+   */
+  const handleWaitingVixTick = useCallback(
+    (vixSec: number) => {
+      const targetBingeForVix = Math.max(0, vixSec - latestOffsetRef.current);
+      const remainingSec = holdBingeTimeRef.current - targetBingeForVix;
+
+      if (remainingSec <= BINGE_WAKEUP_LEAD_SEC) {
+        // Vixsrc reached (or passed) BingeAPI's paused position -> unpause & let settling lock!
+        releaseBingeToSettle();
+        return;
+      }
+
+      if (remainingSec > 10) {
+        // Very far apart -> unpause & let settling live-seek smoothly
+        releaseBingeToSettle();
+        return;
+      }
+
+      // Vixsrc is approaching BingeAPI's paused frame -> arm/refine exact zero-seek release timer
+      setPhase("holding");
+      phaseRef.current = "holding";
+      clearReleaseTimer();
+      const delayMs = Math.max(0, Math.round((remainingSec - BINGE_WAKEUP_LEAD_SEC) * 1000));
+      if (delayMs <= 40) {
+        releaseBingeToSettle();
+      } else {
         releaseTimerRef.current = setTimeout(() => {
           releaseTimerRef.current = null;
-          if (phaseRef.current === "holding") {
-            releaseBingeNow();
+          if (phaseRef.current === "holding" || phaseRef.current === "waiting") {
+            releaseBingeToSettle();
           }
         }, delayMs);
       }
     },
-    [clearReleaseTimer, onSyncBingePause, onSyncBingeSeekAndPause, releaseBingeNow],
+    [clearReleaseTimer, releaseBingeToSettle],
   );
 
   const stopVixsrcForPause = useCallback(() => {
@@ -420,12 +412,11 @@ export function ExperimentalAudioOverlay({
     prevVixTimeRef.current = null;
     latestVixClockRef.current = null;
     driftStreakRef.current = { dir: 0, count: 0 };
-    overshootCountRef.current = 0;
+    settleAttemptsRef.current = 0;
     setVixTime(null);
+    setMeasuredDrift(null);
     setPhase("paused");
     phaseRef.current = "paused";
-    // Unmount Vixsrc iframe while paused so audio stops immediately and no stray
-    // timeupdate from Vixsrc can accidentally unpause BingeAPI.
     setIframeSrc(null);
   }, [clearReleaseTimer]);
 
@@ -440,7 +431,7 @@ export function ExperimentalAudioOverlay({
       const nowMs = Date.now();
       const currentBinge = Math.max(0, getLiveBingeTime(nowMs));
       holdBingeTimeRef.current = currentBinge;
-      overshootCountRef.current = 0;
+      settleAttemptsRef.current = 0;
       driftStreakRef.current = { dir: 0, count: 0 };
 
       const rawStart = currentBinge + latestOffsetRef.current;
@@ -454,6 +445,7 @@ export function ExperimentalAudioOverlay({
       prevVixTimeRef.current = null;
       latestVixClockRef.current = null;
       setVixTime(null);
+      setMeasuredDrift(null);
 
       const url = buildEmbedUrl(player, {
         tmdbId,
@@ -497,8 +489,6 @@ export function ExperimentalAudioOverlay({
   }, [tmdbId, type, season, episode, reloadVixsrcAndWait]);
 
   // Vixsrc is the clock master.
-  // CRITICAL: Only consider Vixsrc "started" when its clock is ACTUALLY ADVANCING (two consecutive
-  // ticks moving forward), NOT on an early buffered "play" event! That eliminates startup desync.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const expectedOrigin = activeVixOriginRef.current;
@@ -529,7 +519,11 @@ export function ExperimentalAudioOverlay({
           return;
         }
         vixResumedExplicitlyRef.current = false;
-        if (phaseRef.current === "synced" || phaseRef.current === "holding") {
+        if (
+          phaseRef.current === "synced" ||
+          phaseRef.current === "holding" ||
+          phaseRef.current === "settling"
+        ) {
           clearReleaseTimer();
           setPhase("paused");
           phaseRef.current = "paused";
@@ -547,8 +541,6 @@ export function ExperimentalAudioOverlay({
         return;
       }
 
-      // Only treat Vixsrc as resuming after pause when Vixsrc emits an explicit play event
-      // (never on a stray trailing timeupdate right after BingeAPI was paused!).
       if (phaseRef.current === "paused" && (eventName === "play" || eventName === "playing")) {
         vixResumedExplicitlyRef.current = true;
       }
@@ -563,15 +555,15 @@ export function ExperimentalAudioOverlay({
         setVixTime(seconds);
       }
 
-      // 1. Waiting / Holding: wait for Vixsrc to actually advance (proves audio is flowing!)
+      // 1. Waiting / Holding: wait for Vixsrc to genuinely advance before releasing BingeAPI
       if (phaseRef.current === "waiting" || phaseRef.current === "holding") {
         if (isAdvancing && seconds !== null) {
-          scheduleOrOvershootHold(seconds, nowMs);
+          handleWaitingVixTick(seconds);
         }
         return;
       }
 
-      // 2. Resumed explicitly inside Vixsrc mini-player after pause
+      // 2. Explicitly resumed inside Vixsrc mini-player after pause
       if (
         phaseRef.current === "paused" &&
         vixResumedExplicitlyRef.current &&
@@ -579,41 +571,75 @@ export function ExperimentalAudioOverlay({
         seconds !== null
       ) {
         vixResumedExplicitlyRef.current = false;
+        settleAttemptsRef.current = 0;
         holdBingeTimeRef.current = getLiveBingeTime(nowMs);
-        scheduleOrOvershootHold(seconds, nowMs);
+        handleWaitingVixTick(seconds);
         return;
       }
 
-      // 3. While synced: ONLY auto-correct for large buffering stalls (>2.5s across 3 ticks,
-      // 15s cooldown) so normal playback never flashes BingeAPI's play/seek overlay arrow!
-      if (
-        phaseRef.current === "synced" &&
-        isAdvancing &&
-        seconds !== null &&
-        autoFollowRef.current
-      ) {
-        if (nowMs - syncedSinceRef.current < 5000 || nowMs - lastCorrectionAtRef.current < 15_000) {
+      // 3. Post-startup settling: wait for fresh REAL telemetry from BingeAPI (after release/seek),
+      // measure exact residual error, and converge to within ±0.35s before entering calm mode!
+      if (phaseRef.current === "settling" && isAdvancing && seconds !== null) {
+        const settleElapsed = nowMs - settleStartedAtRef.current;
+        // Wait at least 600ms after release/seek so BingeAPI emits a fresh post-action timeupdate
+        if (settleElapsed < 600) return;
+
+        const snap = bingeClockRef.current;
+        const hasFreshBinge = snap.isPlaying && snap.telemetryAt > settleStartedAtRef.current + 350;
+
+        if (!hasFreshBinge) {
+          // Safety timeout: if BingeAPI doesn't report fresh telemetry within 5s, enter synced
+          if (settleElapsed > 5000) {
+            markFullySynced(nowMs);
+          }
           return;
         }
-        const snap = bingeClockRef.current;
-        if (!snap.isPlaying || nowMs - snap.updatedAt > 2500) return;
 
         const liveBinge = getLiveBingeTime(nowMs);
         const expectedBinge = Math.max(0, seconds - latestOffsetRef.current);
-        const diff = liveBinge - expectedBinge;
+        const err = liveBinge - expectedBinge;
+        setMeasuredDrift(err);
 
-        if (Math.abs(diff) > 2.5) {
-          const dir = diff > 0 ? 1 : -1;
-          if (driftStreakRef.current.dir === dir) {
-            driftStreakRef.current.count += 1;
-          } else {
-            driftStreakRef.current = { dir, count: 1 };
+        if (Math.abs(err) <= 0.35 || settleAttemptsRef.current >= 3) {
+          markFullySynced(nowMs);
+          return;
+        }
+
+        settleAttemptsRef.current += 1;
+        alignLiveBinge(seconds, liveBinge, nowMs, true);
+        return;
+      }
+
+      // 4. Calm synced mode: update live drift readout, ONLY intervene for real buffering stalls
+      // (>2.5s across 3 consecutive ticks, 15s cooldown) so normal playback never flashes icons!
+      if (phaseRef.current === "synced" && isAdvancing && seconds !== null) {
+        const snap = bingeClockRef.current;
+        if (snap.isPlaying && snap.telemetryAt > 0 && nowMs - snap.telemetryAt <= 2500) {
+          const liveBinge = getLiveBingeTime(nowMs);
+          const expectedBinge = Math.max(0, seconds - latestOffsetRef.current);
+          const diff = liveBinge - expectedBinge;
+          setMeasuredDrift(diff);
+
+          if (
+            autoFollowRef.current &&
+            nowMs - syncedSinceRef.current >= 5000 &&
+            nowMs - lastCorrectionAtRef.current >= 15_000
+          ) {
+            if (Math.abs(diff) > 2.5) {
+              const dir = diff > 0 ? 1 : -1;
+              if (driftStreakRef.current.dir === dir) {
+                driftStreakRef.current.count += 1;
+              } else {
+                driftStreakRef.current = { dir, count: 1 };
+              }
+              if (driftStreakRef.current.count >= 3) {
+                settleAttemptsRef.current = 0;
+                alignLiveBinge(seconds, liveBinge, nowMs, true);
+              }
+            } else {
+              driftStreakRef.current = { dir: 0, count: 0 };
+            }
           }
-          if (driftStreakRef.current.count >= 3) {
-            alignBingeToLiveVix(seconds, liveBinge, nowMs);
-          }
-        } else {
-          driftStreakRef.current = { dir: 0, count: 0 };
         }
       }
     };
@@ -621,15 +647,15 @@ export function ExperimentalAudioOverlay({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [
-    alignBingeToLiveVix,
+    alignLiveBinge,
     clearReleaseTimer,
     getLiveBingeTime,
+    handleWaitingVixTick,
+    markFullySynced,
     onSyncBingePause,
-    scheduleOrOvershootHold,
   ]);
 
-  // User genuinely paused BingeAPI -> lock into paused state IMMEDIATELY and unmount Vixsrc
-  // after 120ms (cancelled if a scrub/seek arrives right after).
+  // User genuinely paused BingeAPI -> lock into paused state IMMEDIATELY and unmount Vixsrc after 120ms
   useEffect(() => {
     if (prevUserPauseTickRef.current === userPauseTick) return;
     prevUserPauseTickRef.current = userPauseTick;
@@ -665,11 +691,15 @@ export function ExperimentalAudioOverlay({
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
-      reloadVixsrcAndWait(bingeClockRef.current.isPlaying || phaseRef.current === "synced");
+      reloadVixsrcAndWait(
+        bingeClockRef.current.isPlaying ||
+          phaseRef.current === "synced" ||
+          phaseRef.current === "settling",
+      );
     }, 450);
   }, [userSeekTick, reloadVixsrcAndWait]);
 
-  // Instant offset adjustment: aligns BingeAPI via pause-hold or overshoot-hold (ZERO Vixsrc reload!)
+  // Instant offset adjustment: aligns BingeAPI via pause-hold or live-seek (ZERO Vixsrc reload!)
   useEffect(() => {
     if (prevOffsetRef.current === offsetSeconds) return;
     prevOffsetRef.current = offsetSeconds;
@@ -680,10 +710,10 @@ export function ExperimentalAudioOverlay({
       const nowMs = Date.now();
       const liveVix = getLiveVixTime(nowMs);
       if (liveVix === null) return;
-      const liveBinge = getLiveBingeTime(nowMs);
-      alignBingeToLiveVix(liveVix, liveBinge, nowMs, true);
+      settleAttemptsRef.current = 0;
+      alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
     }, 200);
-  }, [offsetSeconds, alignBingeToLiveVix, getLiveBingeTime, getLiveVixTime]);
+  }, [offsetSeconds, alignLiveBinge, getLiveBingeTime, getLiveVixTime]);
 
   useEffect(() => {
     return () => {
@@ -708,9 +738,7 @@ export function ExperimentalAudioOverlay({
     onOffsetChange(next);
   };
 
-  const displayBingeTime = bingeClock.time;
-  const expectedBinge = vixTime !== null ? Math.max(0, vixTime - offsetSeconds) : null;
-  const driftSeconds = expectedBinge !== null ? displayBingeTime - expectedBinge : null;
+  const isAligning = phase === "waiting" || phase === "holding" || phase === "settling";
 
   return (
     <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 text-xs">
@@ -723,22 +751,23 @@ export function ExperimentalAudioOverlay({
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
                 {t("expAudio_badge")}
               </span>
-              {phase === "waiting" || phase === "holding" ? (
+              {isAligning ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400">
                   <Loader2 className="size-3 animate-spin" />
-                  {phase === "holding" ? t("expAudio_lockingSync") : t("expAudio_waitingVixsrc")}
+                  {phase === "waiting" ? t("expAudio_waitingVixsrc") : t("expAudio_lockingSync")}
                 </span>
-              ) : vixTime !== null ? (
+              ) : null}
+              {vixTime !== null ? (
                 <span
                   className={`font-mono text-[11px] font-medium ${
-                    driftSeconds !== null && Math.abs(driftSeconds) > 0.8
+                    measuredDrift !== null && Math.abs(measuredDrift) > 0.6
                       ? "text-amber-400"
                       : "text-emerald-400"
                   }`}
                 >
-                  Binge {formatPlaybackTime(displayBingeTime)} · Vix {formatPlaybackTime(vixTime)}
-                  {driftSeconds !== null
-                    ? ` (${driftSeconds >= 0 ? "+" : ""}${driftSeconds.toFixed(1)}s)`
+                  Binge {formatPreciseTime(bingeClock.time)} · Vix {formatPreciseTime(vixTime)}
+                  {measuredDrift !== null
+                    ? ` (Δ ${measuredDrift >= 0 ? "+" : ""}${measuredDrift.toFixed(1)}s)`
                     : ""}
                 </span>
               ) : null}
@@ -755,7 +784,7 @@ export function ExperimentalAudioOverlay({
               type="button"
               size="sm"
               variant="default"
-              onClick={releaseBingeNow}
+              onClick={() => releaseBingeToSettle(true)}
               className="h-7 gap-1 px-2 text-xs"
             >
               <Play className="size-3 fill-current" />
@@ -779,8 +808,12 @@ export function ExperimentalAudioOverlay({
             onClick={() => {
               const nowMs = Date.now();
               const liveVix = getLiveVixTime(nowMs);
-              if (liveVix !== null && phaseRef.current === "synced") {
-                alignBingeToLiveVix(liveVix, getLiveBingeTime(nowMs), nowMs, true);
+              if (
+                liveVix !== null &&
+                (phaseRef.current === "synced" || phaseRef.current === "settling")
+              ) {
+                settleAttemptsRef.current = 0;
+                alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
               } else {
                 reloadVixsrcAndWait(true);
               }
@@ -823,7 +856,6 @@ export function ExperimentalAudioOverlay({
           }
           aria-hidden={!miniVisible}
         >
-          {/* Compact Vixsrc iframe stays mounted even when hidden so audio continues uninterrupted */}
           <div className="aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-border bg-black sm:w-64">
             <iframe
               key={iframeKey}
@@ -844,7 +876,6 @@ export function ExperimentalAudioOverlay({
       )}
 
       <div className="grid gap-3 border-t border-border/60 pt-3 md:grid-cols-3">
-        {/* Instant offset controls (pause-hold / overshoot-hold on BingeAPI — ZERO Vixsrc reload!) */}
         <div className="space-y-1.5 md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t("expAudio_offsetLabel")}</span>
@@ -919,7 +950,6 @@ export function ExperimentalAudioOverlay({
           />
         </div>
 
-        {/* Auto-follow toggle */}
         <div className="flex flex-col justify-center gap-1.5">
           <button
             type="button"
