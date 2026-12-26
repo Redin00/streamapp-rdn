@@ -174,10 +174,12 @@ export function ExperimentalAudioOverlay({
   const [measuredDrift, setMeasuredDrift] = useState<number | null>(null);
   const [phase, setPhase] = useState<SyncPhase>(() => (isIos ? "manual" : "waiting"));
   const [waitingSlow, setWaitingSlow] = useState(false);
+  const [iosTargetStart, setIosTargetStart] = useState<number | null>(null);
 
   const vixIframeRef = useRef<HTMLIFrameElement>(null);
   const isIosRef = useRef(isIos);
   isIosRef.current = isIos;
+  const iosPendingLockRef = useRef(false);
   const bingeClockRef = useRef<BingeClockSnapshot>(bingeClock);
   const latestOffsetRef = useRef(offsetSeconds);
   const latestVixClockRef = useRef<{ time: number; updatedAt: number } | null>(null);
@@ -492,6 +494,53 @@ export function ExperimentalAudioOverlay({
     ],
   );
 
+  /** iOS manual mode: jump Vixsrc to BingeAPI's current timestamp + offset, pause BingeAPI,
+   * and resume/align BingeAPI as soon as the user taps Play inside Vixsrc. */
+  const resyncVixsrcToBingeIos = useCallback(() => {
+    clearReleaseTimer();
+    const nowMs = Date.now();
+    const currentBinge = Math.max(0, getLiveBingeTime(nowMs));
+    holdBingeTimeRef.current = currentBinge;
+
+    const rawStart = currentBinge + latestOffsetRef.current;
+    const targetStart = Math.max(1, Math.floor(rawStart));
+    expectedStartAtRef.current = targetStart;
+    iframeMountedAtRef.current = nowMs;
+    prevVixTimeRef.current = null;
+    latestVixClockRef.current = null;
+    iosPendingLockRef.current = true;
+    setIosTargetStart(targetStart);
+    setVixTime(null);
+    setMeasuredDrift(null);
+
+    const url = buildEmbedUrl(player, {
+      tmdbId,
+      type,
+      season,
+      episode,
+      startAt: targetStart,
+      autoplay: true,
+      lang: "it",
+      provider: "vixsrc",
+    });
+    setIframeSrc(url);
+    setIframeKey((k) => k + 1);
+    setPhase("manual");
+    phaseRef.current = "manual";
+    onRequestMuteBinge();
+    onSyncBingePause();
+  }, [
+    clearReleaseTimer,
+    getLiveBingeTime,
+    player,
+    tmdbId,
+    type,
+    season,
+    episode,
+    onRequestMuteBinge,
+    onSyncBingePause,
+  ]);
+
   // Reset mini-iframe cleanly if title/episode changes while overlay stays open
   const prevMediaKeyRef = useRef(`${tmdbId}:${type}:${season ?? 0}:${episode ?? 0}`);
   useEffect(() => {
@@ -502,6 +551,8 @@ export function ExperimentalAudioOverlay({
       clearReleaseTimer();
       prevVixTimeRef.current = null;
       latestVixClockRef.current = null;
+      iosPendingLockRef.current = false;
+      setIosTargetStart(null);
       setVixTime(null);
       setMeasuredDrift(null);
       setPhase("manual");
@@ -564,8 +615,18 @@ export function ExperimentalAudioOverlay({
       const nowMs = Date.now();
       const sinceMount = nowMs - iframeMountedAtRef.current;
 
-      // Manual mode (iOS): keep live clock & drift readout updated, never auto-pause/seek BingeAPI
+      // Manual mode (iOS): keep live clock & drift readout updated; if user just tapped
+      // "Sync Vixsrc here", auto-resume & align muted BingeAPI as soon as Vixsrc advances.
       if (phaseRef.current === "manual") {
+        if (
+          iosPendingLockRef.current &&
+          expectedStartAtRef.current > 3 &&
+          seconds !== null &&
+          seconds < 2 &&
+          sinceMount < 8000
+        ) {
+          return;
+        }
         const prevVix = prevVixTimeRef.current;
         const isAdvancing =
           seconds !== null && prevVix !== null && seconds > prevVix && seconds - prevVix < 3.5;
@@ -573,6 +634,14 @@ export function ExperimentalAudioOverlay({
           prevVixTimeRef.current = seconds;
           latestVixClockRef.current = { time: seconds, updatedAt: nowMs };
           setVixTime(seconds);
+        }
+        if (iosPendingLockRef.current && isAdvancing && seconds !== null) {
+          iosPendingLockRef.current = false;
+          setIosTargetStart(null);
+          const targetBinge = Math.max(0, seconds - latestOffsetRef.current);
+          onSyncBingeLiveSeek(targetBinge);
+          setMeasuredDrift(0);
+          return;
         }
         if (isAdvancing && seconds !== null) {
           const snap = bingeClockRef.current;
@@ -737,6 +806,7 @@ export function ExperimentalAudioOverlay({
     getLiveBingeTime,
     handleWaitingVixTick,
     markFullySynced,
+    onSyncBingeLiveSeek,
     onSyncBingePause,
   ]);
 
@@ -843,6 +913,12 @@ export function ExperimentalAudioOverlay({
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
                 {isIos ? t("expAudio_iosBadge") : t("expAudio_badge")}
               </span>
+              {isIos && iosTargetStart !== null ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400">
+                  <Play className="size-3 fill-current" />
+                  {t("expAudio_iosTapVixsrcAt", { time: formatPlaybackTime(iosTargetStart) })}
+                </span>
+              ) : null}
               {isAligning ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400">
                   <Loader2 className="size-3 animate-spin" />
@@ -895,38 +971,62 @@ export function ExperimentalAudioOverlay({
               {miniVisible ? t("expAudio_hideMini") : t("expAudio_showMini")}
             </Button>
           ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant={isIos && vixTime !== null ? "default" : "outline"}
-            disabled={isIos && vixTime === null}
-            onClick={() => {
-              const nowMs = Date.now();
-              const liveVix = getLiveVixTime(nowMs);
-              if (isIos) {
-                onRequestMuteBinge();
-                if (liveVix !== null) {
-                  const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
-                  onSyncBingeLiveSeek(targetBinge);
-                  setMeasuredDrift(0);
+          {isIos ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                onClick={resyncVixsrcToBingeIos}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <RefreshCw className="size-3" />
+                {t("expAudio_iosSyncVixsrc")}
+              </Button>
+              {vixTime !== null ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onRequestMuteBinge();
+                    const liveVix = getLiveVixTime(Date.now());
+                    if (liveVix !== null) {
+                      const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
+                      onSyncBingeLiveSeek(targetBinge);
+                      setMeasuredDrift(0);
+                    }
+                  }}
+                  className="h-7 gap-1 px-2 text-xs"
+                >
+                  {t("expAudio_iosSyncVideo")}
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const nowMs = Date.now();
+                const liveVix = getLiveVixTime(nowMs);
+                if (
+                  liveVix !== null &&
+                  (phaseRef.current === "synced" || phaseRef.current === "settling")
+                ) {
+                  settleAttemptsRef.current = 0;
+                  alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
+                } else {
+                  reloadVixsrcAndWait(true);
                 }
-                return;
-              }
-              if (
-                liveVix !== null &&
-                (phaseRef.current === "synced" || phaseRef.current === "settling")
-              ) {
-                settleAttemptsRef.current = 0;
-                alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
-              } else {
-                reloadVixsrcAndWait(true);
-              }
-            }}
-            className="h-7 gap-1 px-2 text-xs"
-          >
-            <RefreshCw className="size-3" />
-            {t("expAudio_syncNow")}
-          </Button>
+              }}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <RefreshCw className="size-3" />
+              {t("expAudio_syncNow")}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
