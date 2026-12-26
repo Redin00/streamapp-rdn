@@ -22,7 +22,7 @@ export function TitleCard({
       to="/title/$id"
       params={{ id: title.slug }}
       search={from ? { from } : {}}
-      className="group block overflow-hidden rounded-xl border border-border bg-card transition-transform duration-300 hover:-translate-y-1 hover:border-primary/60"
+      className="group block min-w-0 overflow-hidden rounded-xl border border-border bg-card transition-transform duration-300 hover:-translate-y-1 hover:border-primary/60"
     >
       <div className="relative aspect-[2/3] overflow-hidden">
         <img
@@ -39,7 +39,7 @@ export function TitleCard({
           {title.score.toFixed(1)}
         </span>
         {badge ? (
-          <span className="absolute bottom-2 left-2 rounded-md bg-background/80 px-2 py-0.5 text-[11px] font-semibold text-card-foreground backdrop-blur">
+          <span className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-md bg-background/80 px-2 py-0.5 text-[11px] font-semibold text-card-foreground backdrop-blur">
             {badge}
           </span>
         ) : null}

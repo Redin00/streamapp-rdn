@@ -56,7 +56,7 @@ function SearchPage() {
   });
 
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-8">
       <div>
         <h1 className="font-display text-3xl font-semibold text-foreground">
           {t("search_search")}
@@ -74,7 +74,7 @@ function SearchPage() {
         }}
         className="flex gap-2"
       >
-        <div className="relative flex-1">
+        <div className="relative min-w-0 flex-1">
           <SearchIcon className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             value={term}
@@ -86,7 +86,7 @@ function SearchPage() {
         </div>
         <button
           type="submit"
-          className="rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          className="shrink-0 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 sm:px-5"
         >
           {t("search_search")}
         </button>

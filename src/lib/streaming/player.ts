@@ -156,8 +156,11 @@ export function buildEmbedUrl(config: PlayerConfig, target: EmbedTarget): string
       : undefined;
 
   if (active.id === "vixsrc") {
-    if (startAt !== undefined) {
-      url.searchParams.set("startAt", String(startAt));
+    // Vixsrc's embed player runs `n.play(false)` (pauses) when `startAt` is missing or 0.
+    // Enforce startAt >= 1 whenever autoplay is requested so Vixsrc starts reliably.
+    const effectiveStartAt = target.autoplay === true ? Math.max(1, startAt ?? 1) : startAt;
+    if (effectiveStartAt !== undefined) {
+      url.searchParams.set("startAt", String(effectiveStartAt));
     }
     if (target.autoplay !== undefined) {
       url.searchParams.set("autoplay", target.autoplay ? "true" : "false");

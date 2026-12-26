@@ -36,6 +36,7 @@ export interface ExperimentalAudioOverlayProps {
   userSeekTick: number;
   offsetSeconds: number;
   autoFollow: boolean;
+  isIos?: boolean | undefined;
   onOffsetChange: (offset: number) => void;
   onAutoFollowChange: (value: boolean) => void;
   onSyncBingePause: () => void;
@@ -45,7 +46,7 @@ export interface ExperimentalAudioOverlayProps {
   onDisable: () => void;
 }
 
-type SyncPhase = "waiting" | "holding" | "settling" | "synced" | "paused";
+type SyncPhase = "waiting" | "holding" | "settling" | "synced" | "paused" | "manual";
 
 interface ParsedVixEvent {
   eventName: string;
@@ -155,6 +156,7 @@ export function ExperimentalAudioOverlay({
   userSeekTick,
   offsetSeconds,
   autoFollow,
+  isIos = false,
   onOffsetChange,
   onAutoFollowChange,
   onSyncBingePause,
@@ -170,13 +172,17 @@ export function ExperimentalAudioOverlay({
   const [offsetDraft, setOffsetDraft] = useState(offsetSeconds.toFixed(1));
   const [vixTime, setVixTime] = useState<number | null>(null);
   const [measuredDrift, setMeasuredDrift] = useState<number | null>(null);
-  const [phase, setPhase] = useState<SyncPhase>("waiting");
+  const [phase, setPhase] = useState<SyncPhase>(() => (isIos ? "manual" : "waiting"));
+  const [waitingSlow, setWaitingSlow] = useState(false);
 
+  const vixIframeRef = useRef<HTMLIFrameElement>(null);
+  const isIosRef = useRef(isIos);
+  isIosRef.current = isIos;
   const bingeClockRef = useRef<BingeClockSnapshot>(bingeClock);
   const latestOffsetRef = useRef(offsetSeconds);
   const latestVixClockRef = useRef<{ time: number; updatedAt: number } | null>(null);
-  const autoFollowRef = useRef(autoFollow);
-  const phaseRef = useRef<SyncPhase>("waiting");
+  const autoFollowRef = useRef(isIos ? false : autoFollow);
+  const phaseRef = useRef<SyncPhase>(isIos ? "manual" : "waiting");
   const holdBingeTimeRef = useRef<number>(bingeClock.time);
   const iframeMountedAtRef = useRef(Date.now());
   const expectedStartAtRef = useRef(0);
@@ -197,7 +203,7 @@ export function ExperimentalAudioOverlay({
 
   bingeClockRef.current = bingeClock;
   latestOffsetRef.current = offsetSeconds;
-  autoFollowRef.current = autoFollow;
+  autoFollowRef.current = isIos ? false : autoFollow;
   phaseRef.current = phase;
 
   const clearReleaseTimer = useCallback(() => {
@@ -236,10 +242,11 @@ export function ExperimentalAudioOverlay({
     const pausedBinge = Math.max(0, bingeClock.time);
     holdBingeTimeRef.current = pausedBinge;
     const rawStart = pausedBinge + offsetSeconds;
-    const initialStart =
-      pausedBinge >= 3
-        ? Math.max(0, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
-        : Math.max(0, Math.floor(rawStart));
+    const initialStart = isIos
+      ? Math.max(1, Math.floor(rawStart))
+      : pausedBinge >= 3
+        ? Math.max(1, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
+        : Math.max(1, Math.floor(rawStart));
     expectedStartAtRef.current = initialStart;
     return buildEmbedUrl(player, {
       tmdbId,
@@ -247,7 +254,7 @@ export function ExperimentalAudioOverlay({
       season,
       episode,
       startAt: initialStart,
-      autoplay: true,
+      autoplay: !isIos,
       lang: "it",
       provider: "vixsrc",
     });
@@ -270,11 +277,14 @@ export function ExperimentalAudioOverlay({
     setOffsetDraft(offsetSeconds.toFixed(1));
   }, [offsetSeconds]);
 
-  // Pause BingeAPI right away on mount so it waits hot in memory at its current frame
+  // Pause BingeAPI right away on mount so it waits hot in memory (except on iOS manual mode,
+  // where WebKit blocks unmuted autoplay and the user presses Play on both players manually).
   useEffect(() => {
     if (iframeSrc) {
       onRequestMuteBinge();
-      onSyncBingePause();
+      if (!isIosRef.current) {
+        onSyncBingePause();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -440,8 +450,8 @@ export function ExperimentalAudioOverlay({
       const rawStart = currentBinge + latestOffsetRef.current;
       const targetStart =
         currentBinge >= 3
-          ? Math.max(0, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
-          : Math.max(0, Math.floor(rawStart));
+          ? Math.max(1, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
+          : Math.max(1, Math.floor(rawStart));
 
       expectedStartAtRef.current = targetStart;
       iframeMountedAtRef.current = nowMs;
@@ -488,20 +498,92 @@ export function ExperimentalAudioOverlay({
     const key = `${tmdbId}:${type}:${season ?? 0}:${episode ?? 0}`;
     if (prevMediaKeyRef.current === key) return;
     prevMediaKeyRef.current = key;
+    if (isIosRef.current) {
+      clearReleaseTimer();
+      prevVixTimeRef.current = null;
+      latestVixClockRef.current = null;
+      setVixTime(null);
+      setMeasuredDrift(null);
+      setPhase("manual");
+      phaseRef.current = "manual";
+      const url = buildEmbedUrl(player, {
+        tmdbId,
+        type,
+        season,
+        episode,
+        startAt: 1,
+        autoplay: false,
+        lang: "it",
+        provider: "vixsrc",
+      });
+      setIframeSrc(url);
+      setIframeKey((k) => k + 1);
+      onRequestMuteBinge();
+      return;
+    }
     reloadVixsrcAndWait(true);
-  }, [tmdbId, type, season, episode, reloadVixsrcAndWait]);
+  }, [
+    tmdbId,
+    type,
+    season,
+    episode,
+    player,
+    clearReleaseTimer,
+    onRequestMuteBinge,
+    reloadVixsrcAndWait,
+  ]);
+
+  // If Vixsrc doesn't auto-start within 4.5s (e.g. browser autoplay policy blocked unmuted iframe),
+  // automatically reveal the mini-player and prompt the user to tap Play directly inside Vixsrc.
+  useEffect(() => {
+    if (phase !== "waiting" || !iframeSrc) {
+      setWaitingSlow(false);
+      return;
+    }
+    setWaitingSlow(false);
+    const timer = setTimeout(() => {
+      setWaitingSlow(true);
+      setMiniVisible(true);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [phase, iframeSrc, iframeKey]);
 
   // Vixsrc is the clock master.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const expectedOrigin = activeVixOriginRef.current;
-      if (!expectedOrigin || event.origin !== expectedOrigin) return;
+      const isFromVixIframe = Boolean(
+        vixIframeRef.current?.contentWindow && event.source === vixIframeRef.current.contentWindow,
+      );
+      const isMatchingOrigin = Boolean(expectedOrigin && event.origin === expectedOrigin);
+      if (!isFromVixIframe && !isMatchingOrigin) return;
       const parsed = parseVixMessage(event.data);
       if (!parsed) return;
 
       const { eventName, seconds, oldState } = parsed;
       const nowMs = Date.now();
       const sinceMount = nowMs - iframeMountedAtRef.current;
+
+      // Manual mode (iOS): keep live clock & drift readout updated, never auto-pause/seek BingeAPI
+      if (phaseRef.current === "manual") {
+        const prevVix = prevVixTimeRef.current;
+        const isAdvancing =
+          seconds !== null && prevVix !== null && seconds > prevVix && seconds - prevVix < 3.5;
+        if (seconds !== null) {
+          prevVixTimeRef.current = seconds;
+          latestVixClockRef.current = { time: seconds, updatedAt: nowMs };
+          setVixTime(seconds);
+        }
+        if (isAdvancing && seconds !== null) {
+          const snap = bingeClockRef.current;
+          if (snap.telemetryAt > 0 && nowMs - snap.telemetryAt <= 4000) {
+            const liveBinge = getLiveBingeTime(nowMs);
+            const expectedBinge = Math.max(0, seconds - latestOffsetRef.current);
+            setMeasuredDrift(liveBinge - expectedBinge);
+          }
+        }
+        return;
+      }
 
       // Ignore transient 0s reports while newly mounted Vixsrc iframe seeks to startAt
       if (
@@ -713,10 +795,16 @@ export function ExperimentalAudioOverlay({
       const nowMs = Date.now();
       const liveVix = getLiveVixTime(nowMs);
       if (liveVix === null) return;
+      if (isIosRef.current) {
+        const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
+        onSyncBingeLiveSeek(targetBinge);
+        setMeasuredDrift(0);
+        return;
+      }
       settleAttemptsRef.current = 0;
       alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
     }, 200);
-  }, [offsetSeconds, alignLiveBinge, getLiveBingeTime, getLiveVixTime]);
+  }, [offsetSeconds, alignLiveBinge, getLiveBingeTime, getLiveVixTime, onSyncBingeLiveSeek]);
 
   useEffect(() => {
     return () => {
@@ -742,9 +830,10 @@ export function ExperimentalAudioOverlay({
   };
 
   const isAligning = phase === "waiting" || phase === "holding" || phase === "settling";
+  const effectiveMiniVisible = isIos ? true : miniVisible;
 
   return (
-    <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 text-xs">
+    <div className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-xs sm:p-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <FlaskConical className="mt-0.5 size-4 shrink-0 text-amber-400" />
@@ -752,7 +841,7 @@ export function ExperimentalAudioOverlay({
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-foreground">{t("expAudio_title")}</span>
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
-                {t("expAudio_badge")}
+                {isIos ? t("expAudio_iosBadge") : t("expAudio_badge")}
               </span>
               {isAligning ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400">
@@ -762,7 +851,7 @@ export function ExperimentalAudioOverlay({
               ) : null}
               {vixTime !== null ? (
                 <span
-                  className={`font-mono text-[11px] font-medium ${
+                  className={`break-words font-mono text-[11px] font-medium ${
                     measuredDrift !== null && Math.abs(measuredDrift) > 0.6
                       ? "text-amber-400"
                       : "text-emerald-400"
@@ -776,13 +865,13 @@ export function ExperimentalAudioOverlay({
               ) : null}
             </div>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              {t("expAudio_warning")}
+              {isIos ? t("expAudio_iosManualBanner") : t("expAudio_warning")}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {phase === "waiting" || phase === "holding" ? (
+          {!isIos && (phase === "waiting" || phase === "holding") ? (
             <Button
               type="button"
               size="sm"
@@ -794,23 +883,35 @@ export function ExperimentalAudioOverlay({
               {t("expAudio_startBingeNow")}
             </Button>
           ) : null}
+          {!isIos ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setMiniVisible((prev) => !prev)}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              {miniVisible ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+              {miniVisible ? t("expAudio_hideMini") : t("expAudio_showMini")}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
-            variant="outline"
-            onClick={() => setMiniVisible((prev) => !prev)}
-            className="h-7 gap-1 px-2 text-xs"
-          >
-            {miniVisible ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-            {miniVisible ? t("expAudio_hideMini") : t("expAudio_showMini")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
+            variant={isIos && vixTime !== null ? "default" : "outline"}
+            disabled={isIos && vixTime === null}
             onClick={() => {
               const nowMs = Date.now();
               const liveVix = getLiveVixTime(nowMs);
+              if (isIos) {
+                onRequestMuteBinge();
+                if (liveVix !== null) {
+                  const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
+                  onSyncBingeLiveSeek(targetBinge);
+                  setMeasuredDrift(0);
+                }
+                return;
+              }
               if (
                 liveVix !== null &&
                 (phaseRef.current === "synced" || phaseRef.current === "settling")
@@ -839,6 +940,13 @@ export function ExperimentalAudioOverlay({
         </div>
       </div>
 
+      {!isIos && phase === "waiting" && waitingSlow && iframeSrc ? (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-400" />
+          <span>{t("expAudio_tapToStartHint")}</span>
+        </div>
+      ) : null}
+
       {!iframeSrc ? (
         phase === "paused" ? (
           <div className="border-t border-border/60 pt-2.5 text-[11px] text-muted-foreground">
@@ -853,15 +961,16 @@ export function ExperimentalAudioOverlay({
       ) : (
         <div
           className={
-            miniVisible
+            effectiveMiniVisible
               ? "flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-start"
-              : "pointer-events-none fixed -left-[9999px] top-0 h-[180px] w-[320px] opacity-0"
+              : "pointer-events-none fixed left-0 top-0 size-px overflow-hidden opacity-0"
           }
-          aria-hidden={!miniVisible}
+          aria-hidden={!effectiveMiniVisible}
         >
           <div className="aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-border bg-black sm:w-64">
             <iframe
               key={iframeKey}
+              ref={vixIframeRef}
               src={iframeSrc}
               title="Vixsrc Italian audio mini-player"
               className="size-full"
@@ -870,7 +979,7 @@ export function ExperimentalAudioOverlay({
             />
           </div>
 
-          {miniVisible ? (
+          {effectiveMiniVisible ? (
             <p className="text-[11px] leading-relaxed text-muted-foreground">
               {t("expAudio_miniHint")}
             </p>
@@ -879,10 +988,10 @@ export function ExperimentalAudioOverlay({
       )}
 
       <div className="grid gap-3 border-t border-border/60 pt-3 md:grid-cols-3">
-        <div className="space-y-1.5 md:col-span-2">
+        <div className={`min-w-0 space-y-1.5 ${isIos ? "md:col-span-3" : "md:col-span-2"}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t("expAudio_offsetLabel")}</span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 size="sm"
@@ -953,23 +1062,25 @@ export function ExperimentalAudioOverlay({
           />
         </div>
 
-        <div className="flex flex-col justify-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onAutoFollowChange(!autoFollow)}
-            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[11px] font-medium transition-colors ${
-              autoFollow
-                ? "border-amber-500/60 bg-amber-500/15 text-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <span>{t("expAudio_autoFollow")}</span>
-            <span className={autoFollow ? "text-amber-400" : "text-muted-foreground"}>
-              {autoFollow ? "ON" : "OFF"}
-            </span>
-          </button>
-          <p className="text-[10px] text-muted-foreground">{t("expAudio_autoFollowHint")}</p>
-        </div>
+        {!isIos ? (
+          <div className="flex min-w-0 flex-col justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onAutoFollowChange(!autoFollow)}
+              className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[11px] font-medium transition-colors ${
+                autoFollow
+                  ? "border-amber-500/60 bg-amber-500/15 text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <span>{t("expAudio_autoFollow")}</span>
+              <span className={autoFollow ? "text-amber-400" : "text-muted-foreground"}>
+                {autoFollow ? "ON" : "OFF"}
+              </span>
+            </button>
+            <p className="text-[10px] text-muted-foreground">{t("expAudio_autoFollowHint")}</p>
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ export type BrowserType = "chrome" | "firefox" | "edge" | "safari" | "opera" | "
 export interface BrowserInfo {
   browser: BrowserType;
   adblockActive: boolean;
+  isIos: boolean;
 }
 
 /** Detect the current browser from the user agent string. */
@@ -18,6 +19,15 @@ export function detectBrowser(): BrowserType {
   return "other";
 }
 
+/** Detect iOS / iPadOS devices (all browsers on iOS run on Apple WebKit). */
+export function detectIsIos(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  if (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) return true;
+  return false;
+}
+
 /** Detect whether an ad blocker (e.g. uBlock Origin) is likely active. */
 export function detectAdblock(): boolean {
   try {
@@ -25,7 +35,7 @@ export function detectAdblock(): boolean {
     el.className = "adsbox ads-ad ads-ad-box ads-advertisement";
     el.id = "ublock-detection-test-" + Math.random().toString(36).slice(2, 8);
     el.style.cssText =
-      "position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;visibility:hidden;";
+      "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;visibility:hidden;pointer-events:none;";
     el.innerHTML = "&nbsp;";
     document.body.appendChild(el);
     const display = getComputedStyle(el).display;
@@ -40,11 +50,13 @@ export function detectAdblock(): boolean {
 export function useBrowserInfo(): BrowserInfo {
   const [browser, setBrowser] = useState<BrowserType>("other");
   const [adblockActive, setAdblockActive] = useState(false);
+  const [isIos, setIsIos] = useState(false);
 
   useEffect(() => {
     setBrowser(detectBrowser());
     setAdblockActive(detectAdblock());
+    setIsIos(detectIsIos());
   }, []);
 
-  return { browser, adblockActive };
+  return { browser, adblockActive, isIos };
 }

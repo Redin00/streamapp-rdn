@@ -30,12 +30,12 @@ function AuthLayout() {
   const { t } = useTranslation();
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col overflow-x-clip">
       <header className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur">
-        <div className="flex w-full items-center justify-between gap-4 px-4 py-4 md:px-8">
-          <Link to="/" className="flex shrink-0 items-center gap-2">
-            <span className="size-2.5 rounded-full bg-primary" />
-            <span className="font-display text-lg font-semibold tracking-tight">
+        <div className="flex w-full items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-4 sm:py-4 md:px-8">
+          <Link to="/" className="flex min-w-0 items-center gap-2">
+            <span className="size-2.5 shrink-0 rounded-full bg-primary" />
+            <span className="truncate font-display text-base font-semibold tracking-tight sm:text-lg">
               StreamApp - Rdn
             </span>
           </Link>
@@ -44,7 +44,7 @@ function AuthLayout() {
             <AccountMenu viewer={viewer} />
           </div>
         </div>
-        <nav className="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap px-4 scrollbar-none md:overflow-visible md:whitespace-normal md:px-8">
+        <nav className="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap px-3 pb-1 scrollbar-none sm:px-4 md:overflow-visible md:whitespace-normal md:px-8">
           {NAV.map((item) => (
             <Link
               key={item.to}
@@ -67,7 +67,7 @@ function AuthLayout() {
           ) : null}
         </nav>
       </header>
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 md:px-8 md:py-12">
+      <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-4 py-6 md:px-8 md:py-12">
         <Outlet />
       </main>
       <footer className="border-t border-border">

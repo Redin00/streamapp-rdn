@@ -217,7 +217,7 @@ function WatchPage() {
   const [hlsFailed, setHlsFailed] = useState(false);
   useEffect(() => setHlsFailed(false), [id, s, e]);
 
-  const { browser: detectedBrowser, adblockActive } = useBrowserInfo();
+  const { browser: detectedBrowser, adblockActive, isIos } = useBrowserInfo();
   const adBlockPrompt = useAdBlockPrompt({ browser: detectedBrowser, adblockActive });
 
   // Default audio language automatically follows the site's selected language (it/en)
@@ -292,6 +292,8 @@ function WatchPage() {
   expAudioEnabledRef.current = expAudioEnabled;
   const [expAudioOffset, setExpAudioOffset] = useState(DEFAULT_EXP_AUDIO_OFFSET);
   const [expAudioAutoFollow, setExpAudioAutoFollow] = useState(true);
+  const expAudioAutoFollowRef = useRef(true);
+  expAudioAutoFollowRef.current = expAudioAutoFollow && !isIos;
   const [expBingeClock, setExpBingeClock] = useState<BingeClockSnapshot>({
     time: 0,
     telemetryAt: 0,
@@ -879,7 +881,7 @@ function WatchPage() {
         latestSecondsRef.current = time;
         setDisplaySeconds(Math.floor(Math.max(0, time)));
 
-        if (expAudioEnabledRef.current) {
+        if (expAudioEnabledRef.current && expAudioAutoFollowRef.current) {
           const bigJump = Math.abs(cur - time) > (_isSyncTick ? 4.0 : 2.5);
           if (wasPaused || bigJump) {
             // Keep BingeAPI muted/positioned at `time` and trigger Vixsrc mini-player to start & lock
@@ -983,7 +985,7 @@ function WatchPage() {
         } else {
           pendingBingeSeekRef.current = null;
         }
-        if (expAudioEnabledRef.current) {
+        if (expAudioEnabledRef.current && expAudioAutoFollowRef.current) {
           expCommandSuppressUntilRef.current = Date.now() + 1800;
           setExpBingeClock((prev) => ({
             time,
@@ -1021,7 +1023,7 @@ function WatchPage() {
       if (playlistUrl && !hlsFailed) {
         hlsPlayerRef.current?.seek(time);
       } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
-        if (expAudioEnabledRef.current) {
+        if (expAudioEnabledRef.current && expAudioAutoFollowRef.current) {
           expCommandSuppressUntilRef.current = Date.now() + 2400;
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
@@ -2863,9 +2865,9 @@ function WatchPage() {
   const showFallbackNotice = hlsFailed || (streamQuery.isFetched && !playlistUrl);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 flex-1 space-y-1">
           <Link
             to="/title/$id"
             params={{ id }}
@@ -2875,17 +2877,17 @@ function WatchPage() {
             <ArrowLeft className="size-3.5" />
             {t("watch_backToDetails")}
           </Link>
-          <h1 className="truncate font-display text-2xl font-semibold text-foreground">
+          <h1 className="break-words font-display text-xl font-semibold text-foreground sm:text-2xl">
             {title.name}
           </h1>
           {activeSeason && activeEpisode ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="truncate text-sm text-muted-foreground">
               S{activeSeason.number} - E{activeEpisode.number} - {activeEpisode.name}
             </p>
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {enabledProviders.length > 1 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -3161,7 +3163,7 @@ function WatchPage() {
             onTouchStart={handleUserActivity}
             className={`group relative w-full overflow-hidden bg-black transition-all ${
               isCssFullscreen
-                ? `fixed inset-0 z-50 h-[100dvh] w-screen rounded-none border-none ${!isUserActive ? "cursor-none" : ""}`
+                ? `fixed inset-0 z-50 h-[100dvh] w-full rounded-none border-none ${!isUserActive ? "cursor-none" : ""}`
                 : isFullscreen
                   ? `h-screen rounded-none border-none ${!isUserActive ? "cursor-none" : ""}`
                   : "aspect-video rounded-xl border border-border"
@@ -3370,8 +3372,8 @@ function WatchPage() {
           </div>
 
           {!hasPlayerTelemetry && (Boolean(party.room) || selectedProvider !== "vixsrc") ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="font-medium text-muted-foreground">
                   {party.room ? t("watch_manualPartySync") : t("watch_manualResumeMode")}
                 </span>
@@ -3484,7 +3486,8 @@ function WatchPage() {
               userPlayTick={expUserPlayTick}
               userSeekTick={expUserSeekTick}
               offsetSeconds={expAudioOffset}
-              autoFollow={expAudioAutoFollow}
+              autoFollow={isIos ? false : expAudioAutoFollow}
+              isIos={isIos}
               onOffsetChange={handleExpOffsetChange}
               onAutoFollowChange={handleExpAutoFollowChange}
               onSyncBingePause={handleExpSyncBingePause}
@@ -3547,7 +3550,7 @@ function WatchPage() {
                     party: partyCode ?? undefined,
                     ...(safeFrom ? { from: safeFrom } : {}),
                   }}
-                  className={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${
+                  className={`flex min-w-0 items-center gap-3 rounded-lg border p-3 transition-colors ${
                     ep.number === activeEpisode?.number
                       ? "border-primary bg-primary/10"
                       : isEpWatched

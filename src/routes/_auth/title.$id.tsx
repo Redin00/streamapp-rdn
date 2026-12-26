@@ -323,7 +323,7 @@ function TitlePage() {
       : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <button
         type="button"
         onClick={() => {
@@ -339,22 +339,24 @@ function TitlePage() {
         <span>{t("nav_back")}</span>
       </button>
 
-      <section className="relative overflow-hidden rounded-2xl border border-border">
+      <section className="relative flex min-h-[320px] items-end overflow-hidden rounded-2xl border border-border md:min-h-[400px]">
         <img
           src={data.backdropUrl}
           alt={`${data.name} artwork`}
-          className="h-[300px] w-full object-cover md:h-[400px]"
+          className="absolute inset-0 size-full object-cover"
         />
         <div className="absolute inset-0 bg-hero-fade" />
-        <div className="absolute bottom-0 flex flex-wrap items-end gap-6 p-6 md:p-10">
+        <div className="relative z-10 flex w-full min-w-0 flex-wrap items-end gap-4 p-4 sm:gap-6 sm:p-6 md:p-10">
           <img
             src={data.posterUrl}
             alt={`${data.name} poster`}
-            className="hidden w-32 rounded-lg border border-border shadow-xl md:block"
+            className="hidden w-32 shrink-0 rounded-lg border border-border shadow-xl md:block"
           />
-          <div className="space-y-2">
-            <h1 className="font-display text-4xl font-semibold text-foreground">{data.name}</h1>
-            <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <div className="min-w-0 flex-1 space-y-2">
+            <h1 className="break-words font-display text-2xl font-semibold text-foreground sm:text-3xl md:text-4xl">
+              {data.name}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
               <span className="flex items-center gap-1 text-primary">
                 <Star className="size-4 fill-current" />
                 {data.score.toFixed(1)}
@@ -375,12 +377,12 @@ function TitlePage() {
                     : data.status}
               </span>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-2 sm:gap-3">
               <Link
                 to="/watch/$id"
                 params={{ id }}
                 search={safeFrom ? { from: safeFrom } : {}}
-                className="inline-flex items-center gap-2 rounded-md bg-primary px-5 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 sm:px-5 sm:py-2 sm:text-sm"
               >
                 <Play className="size-4 fill-current" />
                 {data.type === "tv" ? t("watch_nowPlaying") : t("title_episode")}
@@ -389,7 +391,7 @@ function TitlePage() {
                 type="button"
                 onClick={() => void toggleSave()}
                 disabled={busy}
-                className="inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-4 py-2 text-sm font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
               >
                 {saved ? <Check className="size-4" /> : <Plus className="size-4" />}
                 {saved ? t("title_inLibrary") : t("title_addToLibrary")}
@@ -397,7 +399,7 @@ function TitlePage() {
               <button
                 type="button"
                 onClick={() => setListsOpen(true)}
-                className="inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-4 py-2 text-sm font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
               >
                 <ListPlus className="size-4" />
                 <span>{t("lists_addToList")}</span>
@@ -412,7 +414,7 @@ function TitlePage() {
                   type="button"
                   onClick={() => void toggleWatchedItem(0, 0, Math.round(data.runtime || 0))}
                   disabled={watchedBusy === "0:0"}
-                  className={`inline-flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-medium backdrop-blur transition-colors disabled:opacity-60 ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium backdrop-blur transition-colors disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
                     movieWatched
                       ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/20"
                       : "border-border bg-background/70 text-foreground hover:border-primary/60"
@@ -426,7 +428,7 @@ function TitlePage() {
                 <button
                   type="button"
                   onClick={() => setTrailerOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-md border border-border bg-background/70 px-4 py-2 text-sm font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
                 >
                   <Film className="size-4" />
                   {t("title_trailer")}
@@ -448,7 +450,7 @@ function TitlePage() {
             {myHistory.map((entry) => (
               <li
                 key={`${entry.slug}:${entry.season}:${entry.episode}`}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 sm:gap-3"
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-card-foreground">
@@ -463,7 +465,7 @@ function TitlePage() {
                     </p>
                   ) : null}
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className="flex shrink-0 flex-wrap gap-2">
                   <Link
                     to="/watch/$id"
                     params={{ id }}
@@ -496,24 +498,24 @@ function TitlePage() {
       ) : null}
 
       <section className="grid gap-8 lg:grid-cols-3">
-        <div className="space-y-4 lg:col-span-2">
+        <div className="min-w-0 space-y-4 lg:col-span-2">
           <h2 className="font-display text-lg font-semibold text-foreground">
             {t("title_synopsis")}
           </h2>
-          <p className="text-sm leading-relaxed text-muted-foreground">{data.plot}</p>
+          <p className="break-words text-sm leading-relaxed text-muted-foreground">{data.plot}</p>
         </div>
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <h2 className="font-display text-lg font-semibold text-foreground">
             {t("title_details")}
           </h2>
           <dl className="space-y-3 text-sm">
-            <div className="flex justify-between border-b border-border pb-2">
-              <dt className="text-muted-foreground">{t("title_type")}</dt>
+            <div className="flex justify-between gap-4 border-b border-border pb-2">
+              <dt className="shrink-0 text-muted-foreground">{t("title_type")}</dt>
               <dd>{data.type === "tv" ? t("dashboard_series") : t("dashboard_films")}</dd>
             </div>
             <div className="flex justify-between gap-4 border-b border-border pb-2">
-              <dt className="text-muted-foreground">{t("title_genres")}</dt>
-              <dd className="text-right">{data.genres.join(", ")}</dd>
+              <dt className="shrink-0 text-muted-foreground">{t("title_genres")}</dt>
+              <dd className="min-w-0 break-words text-right">{data.genres.join(", ")}</dd>
             </div>
             {directors.length > 0 ? (
               <div className="space-y-1.5 border-b border-border pb-2">
@@ -588,8 +590,8 @@ function TitlePage() {
 
       {data.seasons.length > 0 ? (
         <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <ScrollableRow>
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <ScrollableRow className="min-w-0 flex-1">
               {data.seasons.map((s) => (
                 <button
                   key={s.number}
@@ -607,7 +609,7 @@ function TitlePage() {
             </ScrollableRow>
 
             {currentEpisodes.length > 0 ? (
-              <div className="flex shrink-0 items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:gap-3">
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">
                     {t("title_seasonWatchedProgress", {

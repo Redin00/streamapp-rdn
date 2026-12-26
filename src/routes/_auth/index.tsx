@@ -164,25 +164,25 @@ function Dashboard() {
   }
 
   return (
-    <div className="space-y-8 md:space-y-12">
+    <div className="min-w-0 space-y-8 md:space-y-12">
       {adBlockPrompt.shouldShow ? <AdBlockPrompt browser={adBlockPrompt.info.browser} /> : null}
 
       {hero ? (
-        <section className="relative overflow-hidden rounded-2xl border border-border">
+        <section className="relative flex min-h-[260px] items-end overflow-hidden rounded-2xl border border-border md:min-h-[340px]">
           <img
             src={hero.backdropUrl}
             alt={`${hero.name} artwork`}
-            className="h-[240px] w-full object-cover md:h-[340px]"
+            className="absolute inset-0 size-full object-cover"
           />
           <div className="absolute inset-0 bg-hero-fade" />
-          <div className="absolute bottom-0 space-y-3 p-4 md:p-6">
+          <div className="relative z-10 w-full min-w-0 space-y-2.5 p-4 md:space-y-3 md:p-6">
             <p className="text-xs uppercase tracking-[0.3em] text-primary">
               {t("dashboard_trending")}
             </p>
-            <h1 className="max-w-xl font-display text-3xl font-semibold text-foreground md:text-4xl">
+            <h1 className="max-w-xl break-words font-display text-2xl font-semibold text-foreground sm:text-3xl md:text-4xl">
               {hero.name}
             </h1>
-            <p className="max-w-lg text-sm text-muted-foreground">
+            <p className="max-w-lg text-xs text-muted-foreground sm:text-sm">
               {[
                 hero.year || null,
                 ...hero.genres,
@@ -205,7 +205,7 @@ function Dashboard() {
 
       {continueWatching.length > 0 ? (
         <section className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-xl font-semibold text-foreground">
               {t("dashboard_continueWatching")}
             </h2>
@@ -241,7 +241,7 @@ function Dashboard() {
               return (
                 <div
                   key={key}
-                  className="group overflow-hidden rounded-xl border border-border bg-card transition-colors hover:border-primary/60"
+                  className="group min-w-0 overflow-hidden rounded-xl border border-border bg-card transition-colors hover:border-primary/60"
                 >
                   <Link
                     to="/watch/$id"

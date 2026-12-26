@@ -322,10 +322,10 @@ function AdminPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="min-w-0 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-display text-3xl font-semibold text-foreground">{t("admin_title")}</h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button
             type="button"
             size="sm"
@@ -431,7 +431,7 @@ function AdminPage() {
         </form>
       </div>
 
-      <div className="rounded-lg border border-border">
+      <div className="overflow-hidden rounded-lg border border-border">
         <Table>
           <TableHeader>
             <TableRow>
@@ -469,44 +469,46 @@ function AdminPage() {
                     {account.role === "admin" ? t("admin_admin") : t("admin_viewer")}
                   </Badge>
                 </TableCell>
-                <TableCell className="flex gap-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setEditing(account)}
-                  >
-                    <Pencil className="size-3.5" />
-                    {t("admin_edit")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setResetting(account)}
-                  >
-                    <LockOpen className="size-3.5" />
-                    {t("admin_resetPasswordTitle")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setDeleting(account)}
-                    className="text-destructive hover:bg-destructive/10"
-                  >
-                    <Trash2 className="size-3.5" />
-                    {t("admin_delete")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setPictureing(account)}
-                  >
-                    <Camera className="size-3.5" />
-                    {t("admin_setProfilePicture")}
-                  </Button>
+                <TableCell>
+                  <div className="flex flex-wrap gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setEditing(account)}
+                    >
+                      <Pencil className="size-3.5" />
+                      {t("admin_edit")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setResetting(account)}
+                    >
+                      <LockOpen className="size-3.5" />
+                      {t("admin_resetPasswordTitle")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setDeleting(account)}
+                      className="text-destructive hover:bg-destructive/10"
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t("admin_delete")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPictureing(account)}
+                    >
+                      <Camera className="size-3.5" />
+                      {t("admin_setProfilePicture")}
+                    </Button>
+                  </div>
                 </TableCell>
               </TableRow>
             ))}

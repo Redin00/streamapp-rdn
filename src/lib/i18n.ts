@@ -462,9 +462,14 @@ export const EN = {
     "Experimental: play a mini Vixsrc Italian iframe alongside muted BingeAPI video (not guaranteed)",
   expAudio_title: "Vixsrc Italian Audio Mini-Player",
   expAudio_badge: "Experimental · Not guaranteed",
+  expAudio_iosBadge: "iOS Manual Mode",
+  expAudio_iosManualBanner:
+    "On iOS, autoplay is blocked by WebKit: press Play on both BingeAPI and the Vixsrc mini-player below, then tap 'Sync now'. For fullscreen, use the button in the top bar (not inside the video player).",
   expAudio_warning:
     "BingeAPI automatically waits for Vixsrc to finish buffering, then locks to Vixsrc's clock. Offset tweaks and drift corrections seek BingeAPI instantly without reloading Vixsrc.",
   expAudio_waitingVixsrc: "Waiting for Vixsrc to start...",
+  expAudio_tapToStartHint:
+    "Vixsrc didn't auto-start (autoplay blocked by browser): press Play inside the Vixsrc mini-player below and video will sync automatically.",
   expAudio_lockingSync: "Aligning frame...",
   expAudio_pausedHint: "Paused — press Play on BingeAPI to resume synced Italian audio.",
   expAudio_startBingeNow: "Start video now",
@@ -916,9 +921,14 @@ export const IT = {
     "Sperimentale: riproduce un mini-iframe Vixsrc in italiano insieme al video BingeAPI muto (non garantito)",
   expAudio_title: "Mini-Player Audio Italiano (Vixsrc)",
   expAudio_badge: "Sperimentale · Non garantito",
+  expAudio_iosBadge: "Modalità manuale iOS",
+  expAudio_iosManualBanner:
+    "Su iOS l'autoplay è bloccato da WebKit: premi Play sia su BingeAPI che nel mini-player Vixsrc qui sotto, poi tocca 'Sincronizza ora'. Per lo schermo intero usa il tasto nella barra in alto (non quello dentro il player).",
   expAudio_warning:
     "BingeAPI mette in pausa automaticamente finché Vixsrc non finisce di caricare, poi si aggancia al secondo esatto di Vixsrc. Offset e correzioni drift spostano BingeAPI all'istante senza ricaricare Vixsrc.",
   expAudio_waitingVixsrc: "In attesa di Vixsrc...",
+  expAudio_tapToStartHint:
+    "Vixsrc non è partito da solo (autoplay bloccato dal browser): premi Play nel mini-player Vixsrc qui sotto e il video si sincronizzerà automaticamente.",
   expAudio_lockingSync: "Allineamento al fotogramma...",
   expAudio_pausedHint:
     "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",

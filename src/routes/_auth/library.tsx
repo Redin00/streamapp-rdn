@@ -347,7 +347,7 @@ function LibraryPage() {
     : null;
 
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-semibold text-foreground">
@@ -502,7 +502,7 @@ function LibraryPage() {
             key={id}
             type="button"
             onClick={() => switchTab(id)}
-            className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors sm:gap-2 sm:px-4 sm:text-sm ${
               activeTab === id
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
@@ -544,7 +544,7 @@ function LibraryPage() {
               </div>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                 {library.map((item) => (
-                  <div key={item.slug} className="space-y-1.5">
+                  <div key={item.slug} className="min-w-0 space-y-1.5">
                     <TitleCard title={item.title} backTo="/library?tab=list" />
                     <div className="flex items-center justify-between gap-2 px-1">
                       <span className="truncate text-[11px] text-muted-foreground">
@@ -605,14 +605,14 @@ function LibraryPage() {
               </div>
 
               {activeCustomList ? (
-                <div className="space-y-4 rounded-2xl border border-border bg-card p-5">
+                <div className="space-y-4 rounded-2xl border border-border bg-card p-4 sm:p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
-                    <div className="space-y-1">
-                      <h3 className="font-display text-xl font-semibold text-card-foreground">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h3 className="break-words font-display text-xl font-semibold text-card-foreground">
                         {activeCustomList.name}
                       </h3>
                       {activeCustomList.description ? (
-                        <p className="text-sm text-muted-foreground">
+                        <p className="break-words text-sm text-muted-foreground">
                           {activeCustomList.description}
                         </p>
                       ) : null}
@@ -645,7 +645,7 @@ function LibraryPage() {
                   {activeCustomList.items.length > 0 ? (
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                       {activeCustomList.items.map((item) => (
-                        <div key={item.slug} className="space-y-1.5">
+                        <div key={item.slug} className="min-w-0 space-y-1.5">
                           <TitleCard title={item.title} backTo="/library?tab=lists" />
                           <div className="flex items-center justify-between gap-2 px-1">
                             <span className="truncate text-[11px] text-muted-foreground">
@@ -693,7 +693,7 @@ function LibraryPage() {
       {activeTab === "history" ? (
         <section className="space-y-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="relative max-w-sm flex-1">
+            <div className="relative w-full max-w-sm flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={historyQueryText}
@@ -704,7 +704,7 @@ function LibraryPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
                 {(
                   [
                     ["all", t("person_filterAll")],
@@ -727,7 +727,7 @@ function LibraryPage() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
+              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
                 {(
                   [
                     ["all", t("history_statusAll")],
@@ -769,7 +769,10 @@ function LibraryPage() {
           {filteredHistory.length > 0 ? (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               {filteredHistory.map((entry) => (
-                <div key={`${entry.slug}-${entry.season}-${entry.episode}`} className="space-y-1.5">
+                <div
+                  key={`${entry.slug}-${entry.season}-${entry.episode}`}
+                  className="min-w-0 space-y-1.5"
+                >
                   <TitleCard
                     title={entry.title}
                     badge={episodeBadge(entry)}
@@ -853,7 +856,7 @@ function LibraryPage() {
                     to="/title/$id"
                     params={{ id: item.slug }}
                     search={{ from: "/library?tab=upcoming" }}
-                    className="group flex gap-4 overflow-hidden rounded-xl border border-border bg-card p-3 transition-colors hover:border-primary/60"
+                    className="group flex min-w-0 gap-3 overflow-hidden rounded-xl border border-border bg-card p-3 transition-colors hover:border-primary/60 sm:gap-4"
                   >
                     <img
                       src={item.posterUrl}

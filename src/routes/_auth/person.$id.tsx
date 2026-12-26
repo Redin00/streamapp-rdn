@@ -149,7 +149,7 @@ function PersonPage() {
             : person.knownForDepartment;
 
   return (
-    <div className="space-y-8">
+    <div className="min-w-0 space-y-8">
       <button
         type="button"
         onClick={() => {
@@ -187,7 +187,7 @@ function PersonPage() {
           <div className="min-w-0 flex-1 space-y-4">
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="font-display text-3xl font-semibold text-foreground md:text-4xl">
+                <h1 className="break-words font-display text-2xl font-semibold text-foreground sm:text-3xl md:text-4xl">
                   {person.name}
                 </h1>
                 {departmentLabel ? (
@@ -223,7 +223,7 @@ function PersonPage() {
               </h2>
               {person.biography ? (
                 <>
-                  <p className="whitespace-pre-line text-sm leading-relaxed text-card-foreground/90">
+                  <p className="break-words whitespace-pre-line text-sm leading-relaxed text-card-foreground/90">
                     {displayedBio}
                   </p>
                   {bioTooLong ? (
