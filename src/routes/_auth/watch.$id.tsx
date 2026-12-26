@@ -833,6 +833,14 @@ function WatchPage() {
 
   const onRemotePlay = useCallback(
     (time: number, _isSyncTick = false) => {
+      // Do not interrupt an active local experimental-audio pause-hold on periodic sync ticks
+      if (
+        _isSyncTick &&
+        expAudioEnabledRef.current &&
+        Date.now() < expCommandSuppressUntilRef.current
+      ) {
+        return;
+      }
       if (pauseDebounceRef.current) {
         clearTimeout(pauseDebounceRef.current);
         pauseDebounceRef.current = null;
@@ -870,6 +878,28 @@ function WatchPage() {
         remoteActionRef.current = { type: "play", ts: Date.now() };
         latestSecondsRef.current = time;
         setDisplaySeconds(Math.floor(Math.max(0, time)));
+
+        if (expAudioEnabledRef.current) {
+          const bigJump = Math.abs(cur - time) > (_isSyncTick ? 4.0 : 2.5);
+          if (wasPaused || bigJump) {
+            // Keep BingeAPI muted/positioned at `time` and trigger Vixsrc mini-player to start & lock
+            expCommandSuppressUntilRef.current = Date.now() + 2400;
+            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+            if (time > 0 && Math.abs(cur - time) > 1.5) {
+              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
+            }
+            sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+            pendingBingeSeekRef.current = null;
+            setExpBingeClock((prev) => ({
+              time,
+              telemetryAt: prev.telemetryAt,
+              isPlaying: false,
+            }));
+            setExpUserPlayTick((tk) => tk + 1);
+            return;
+          }
+        }
+
         if (time > 0 && Math.abs(cur - time) > 2.0) {
           pendingBingeSeekRef.current = {
             time,
@@ -953,6 +983,15 @@ function WatchPage() {
         } else {
           pendingBingeSeekRef.current = null;
         }
+        if (expAudioEnabledRef.current) {
+          expCommandSuppressUntilRef.current = Date.now() + 1800;
+          setExpBingeClock((prev) => ({
+            time,
+            telemetryAt: prev.telemetryAt,
+            isPlaying: false,
+          }));
+          setExpUserPauseTick((tk) => tk + 1);
+        }
       }
     },
     [playlistUrl, hlsFailed],
@@ -982,6 +1021,20 @@ function WatchPage() {
       if (playlistUrl && !hlsFailed) {
         hlsPlayerRef.current?.seek(time);
       } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
+        if (expAudioEnabledRef.current) {
+          expCommandSuppressUntilRef.current = Date.now() + 2400;
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
+          sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+          pendingBingeSeekRef.current = null;
+          setExpBingeClock((prev) => ({
+            time,
+            telemetryAt: prev.telemetryAt,
+            isPlaying: !isRoomPausedRef.current,
+          }));
+          setExpUserSeekTick((tk) => tk + 1);
+          return;
+        }
         pendingBingeSeekRef.current = {
           time,
           autoplay: !isRoomPausedRef.current,
@@ -2411,6 +2464,7 @@ function WatchPage() {
         const suppressBroadcast =
           !activeParty.room ||
           activeParty.isRemoteSyncingRef.current ||
+          Date.now() < expCommandSuppressUntilRef.current ||
           Date.now() - lastRemoteReloadRef.current < REMOTE_SUPPRESS_MS ||
           (remoteActionRef.current.type === "seek" &&
             Date.now() - remoteActionRef.current.ts < REMOTE_SUPPRESS_MS);
@@ -2440,7 +2494,7 @@ function WatchPage() {
           clearTimeout(pauseDebounceRef.current);
           pauseDebounceRef.current = null;
         }
-        if (!partyRef.current.room) return;
+        if (!partyRef.current.room || Date.now() < expCommandSuppressUntilRef.current) return;
         if (localPlayDebounceRef.current) {
           clearTimeout(localPlayDebounceRef.current);
         }
@@ -2469,6 +2523,8 @@ function WatchPage() {
       };
 
       const scheduleDebouncedPause = (curSec: number) => {
+        // Local pause-hold triggered by ExperimentalAudioOverlay must never pause the Watch Party room
+        if (Date.now() < expCommandSuppressUntilRef.current) return;
         if (localPlayDebounceRef.current) {
           clearTimeout(localPlayDebounceRef.current);
           localPlayDebounceRef.current = null;
@@ -2478,7 +2534,7 @@ function WatchPage() {
         }
         pauseDebounceRef.current = setTimeout(() => {
           pauseDebounceRef.current = null;
-          if (isEndedRef.current) return;
+          if (isEndedRef.current || Date.now() < expCommandSuppressUntilRef.current) return;
           // Flush or supersede any pending local seek since sendPause carries targetSec cleanly
           if (localSeekDebounceRef.current) {
             clearTimeout(localSeekDebounceRef.current);
@@ -2508,6 +2564,7 @@ function WatchPage() {
           }
           const suppressBroadcast =
             p.isRemoteSyncingRef.current ||
+            Date.now() < expCommandSuppressUntilRef.current ||
             (lastRemoteReloadRef.current > 0 &&
               Date.now() - lastRemoteReloadRef.current < REMOTE_SUPPRESS_MS) ||
             (remoteActionRef.current.type === "pause" &&
@@ -2688,8 +2745,9 @@ function WatchPage() {
           }
         }
 
-        // Only broadcast PLAY if the room was actually paused (avoid echo during scrub/buffering)
-        if (wasRoomPaused && p.room) {
+        // Only broadcast PLAY if the room was actually paused (avoid echo during scrub/buffering
+        // or local experimental-audio pause-hold releases)
+        if (wasRoomPaused && p.room && Date.now() >= expCommandSuppressUntilRef.current) {
           scheduleLocalPlayBroadcast();
         }
         return;

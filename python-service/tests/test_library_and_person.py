@@ -423,6 +423,51 @@ class TestLibraryAndPerson(unittest.TestCase):
         self.assertEqual(items[1]["season"], 2)
         self.assertEqual(items[1]["episode"], 4)
 
+    def test_user_self_clear_endpoints_are_isolated_per_account(self) -> None:
+        m_snap = _sample_snapshot(550, "550-movie-fight-club", "Fight Club", "movie")
+        t_snap = _sample_snapshot(1396, "1396-tv-breaking-bad", "Breaking Bad", "tv")
+
+        for headers in (self.alice_headers, self.bob_headers):
+            self.client.post(
+                "/library", headers=headers, json={"slug": m_snap["slug"], "snapshot": m_snap}
+            )
+            self.client.post("/lists", headers=headers, json={"name": "Weekend"})
+            self.client.post(
+                "/history/marker",
+                headers=headers,
+                json={"slug": t_snap["slug"], "snapshot": t_snap, "season": 1, "episode": 1, "marker": 420},
+            )
+            self.client.post(
+                "/watched",
+                headers=headers,
+                json={"slug": m_snap["slug"], "season": 0, "episode": 0, "durationMinutes": 139},
+            )
+
+        # 1. Clear markers only: keeps history row, sets marker to 0, Bob untouched
+        self.assertEqual(
+            self.client.delete("/history/markers/me", headers=self.alice_headers).status_code, 204
+        )
+        alice_hist = self.client.get("/history", headers=self.alice_headers).json()
+        self.assertEqual(len(alice_hist), 1)
+        self.assertEqual(alice_hist[0]["marker"], 0)
+        self.assertEqual(self.client.get("/history", headers=self.bob_headers).json()[0]["marker"], 420)
+
+        # 2. Clear history, watched, library, lists for Alice -> Bob completely untouched
+        for path in ("/history/me", "/watched/me", "/library/me", "/lists/me"):
+            self.assertEqual(
+                self.client.delete(path, headers=self.alice_headers).status_code, 204
+            )
+
+        self.assertEqual(self.client.get("/history", headers=self.alice_headers).json(), [])
+        self.assertEqual(self.client.get("/watched", headers=self.alice_headers).json(), [])
+        self.assertEqual(self.client.get("/library", headers=self.alice_headers).json(), [])
+        self.assertEqual(self.client.get("/lists", headers=self.alice_headers).json(), [])
+
+        self.assertEqual(len(self.client.get("/history", headers=self.bob_headers).json()), 1)
+        self.assertEqual(len(self.client.get("/watched", headers=self.bob_headers).json()), 1)
+        self.assertEqual(len(self.client.get("/library", headers=self.bob_headers).json()), 1)
+        self.assertEqual(len(self.client.get("/lists", headers=self.bob_headers).json()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

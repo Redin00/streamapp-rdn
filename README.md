@@ -6,12 +6,13 @@ Web dashboard for browsing movies, TV series, anime, and cartoons — catalogue,
 
 ## Architecture
 
-- **Metadata**: [TMDB](https://www.themoviedb.org/) (titles, descriptions, HD posters/backdrops, cast, trailers, seasons/episodes).
+- **Metadata**: [TMDB](https://www.themoviedb.org/) localized in IT/EN (titles, synopses, HD posters/backdrops, collections/sagas, recommendations, clickable cast & director pages at `/person/<id>`, YouTube trailers, seasons/episodes).
 - **Streaming**:
   - **[BingeAPI](https://bingeapi.com)** *(default for English)* — ad-free and the best provider for movies, TV series, anime, and cartoons, featuring customizable subtitles, OpenSubtitles support, multi-server fallback, and bidirectional `postMessage` sync.
-  - **[Vixsrc](https://vixsrc.to/)** *(default for Italian)* — direct HLS playback via `hls.js` with iframe fallback; includes ads in the player, so **uBlock Origin** is recommended when using it for Italian content or anything else.
-  Both are selectable in the player and configurable from `/admin` or `.env`.
-- **Features**: Multi-user profiles, watchlist & watch history (SQLite), `/admin` panel, and real-time Watch Together rooms.
+  - **[Vixsrc](https://vixsrc.to/)** *(default for Italian)* — iframe/HLS playback for Italian-dubbed content; includes ads in the player, so **uBlock Origin** is recommended when using it.
+  - **Experimental ITA Audio on BingeAPI** *(experimental, not guaranteed)* — optional mini-player overlay that pairs muted BingeAPI HD/4K video with a collapsible Vixsrc Italian audio iframe, Vixsrc clock-master alignment, and per-title adjustable offset (default `0.5s`).
+  Both providers are selectable in the player and configurable from `/admin` or `.env`.
+- **Features**: Multi-user profiles, Continue Watching on Home, watched episode/season tracking & solo Next Episode prompt, custom lists, upcoming releases calendar, per-profile viewing stats & filterable history (SQLite), `/admin` panel, and real-time Watch Together rooms.
 
 ## Quick Start
 
@@ -45,7 +46,7 @@ npm i
 Protected at both the **Edge SSR layer** (`src/lib/waf.ts`) and **FastAPI ASGI backend** (`python-service/security.py`):
 
 - **WAF Filtering**: Inspects paths, decoded query strings, headers, and bodies against **SQLi**, **XSS**, **Path Traversal / LFI**, **Command Injection / SSTI / JNDI**, scanner User-Agents (`sqlmap`, `nikto`, `nuclei`, etc.), recon probes (`/.env`, `/.git`, `/wp-login.php`, etc.), and HTTP request smuggling.
-- **Rate Limiting & Auto-Ban**: Per-IP sliding-window limits across global, auth, streaming, and Watch Party routes; repeat offenders (`5` strikes in 5 min) are temporarily banned (`403` + `Retry-After`).
+- **Rate Limiting & Auto-Ban**: Memory-bounded per-IP sliding-window limits across global, auth, library writes, streaming, and Watch Party routes with anti-spoofing socket/proxy IP resolution; repeat offenders (`5` strikes in 5 min) are temporarily banned (`403` + `Retry-After`).
 - **Hardening**: PBKDF2-HMAC-SHA256 passwords with constant-time login checks, `httpOnly` `SameSite=Lax` cookies, CSRF protection, scoped HMAC WebSocket tickets + CSWSH `Origin` validation, DNS-aware SSRF & redirect hop checks, Pillow image re-encoding (EXIF stripping), and security headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`, `COOP`, `HSTS` on HTTPS).
 
 ## Configuration (`.env`)
@@ -66,6 +67,6 @@ All options are documented in [`.env.example`](./.env.example). Most commonly tu
 
 ## Accounts, Playback & Watch Together
 
-- **Accounts**: Profile picker at `/login`, public member registration, 5-attempt lockout (`SC_LOCKOUT_MINUTES`), and `/library` for saved/watched titles. Data is stored in SQLite (`SC_DB_PATH`).
-- **Playback**: `/watch/<id>` (with `?s=<season>&e=<episode>` for series) resolves direct HLS streams via `GET /stream` and falls back to iframe embeds if needed.
+- **Accounts**: Profile picker at `/login`, public member registration, 5-attempt lockout (`SC_LOCKOUT_MINUTES`), and `/library` with saved titles, custom lists, upcoming releases calendar, profile stats, and searchable/filterable history (SQLite at `SC_DB_PATH`).
+- **Playback**: `/watch/<id>` (with `?s=<season>&e=<episode>` for series) supports BingeAPI & Vixsrc switching, resume markers, auto-marked watched episodes, solo Next Episode overlay, and the optional **ITA Audio (Exp.)** Vixsrc mini-player overlay on BingeAPI.
 - **Watch Together**: Create or join a room from `/watch/<id>` using a room code or invite link for synchronized play/pause/seek and live chat.

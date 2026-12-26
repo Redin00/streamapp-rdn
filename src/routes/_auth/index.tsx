@@ -1,14 +1,29 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Film, Tv, Star, Library, Play, X, Info } from "lucide-react";
+import { Film, Tv, Star, Library, Play, X, Info, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useQueryClient, useSuspenseQuery, queryOptions } from "@tanstack/react-query";
 import { useTranslation } from "@/lib/i18n-hook";
 import { TitleCard } from "@/components/TitleCard";
 import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
 import { historyQuery, profileStatsQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
-import { formatWatchPosition, removeWatchMarker } from "@/lib/library.functions";
+import {
+  clearLocalWatchMarkers,
+  clearMyProgress,
+  formatWatchPosition,
+  removeWatchMarker,
+} from "@/lib/library.functions";
 import { getLatest, getSourceStatus, getStats, getTrending } from "@/lib/streaming.functions";
 
 const statsQuery = queryOptions({
@@ -85,6 +100,8 @@ function Dashboard() {
   const { browser, adblockActive } = useBrowserInfo();
   const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
   const [dismissBusy, setDismissBusy] = useState<string | null>(null);
+  const [clearProgressOpen, setClearProgressOpen] = useState(false);
+  const [clearingProgress, setClearingProgress] = useState(false);
 
   const { data: stats } = useSuspenseQuery(statsQuery);
   const { data: trending } = useSuspenseQuery(trendingQuery(locale));
@@ -124,6 +141,22 @@ function Dashboard() {
               ? { ...item, marker: 0 }
               : item,
           ) ?? null,
+      );
+      void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+    }
+  }
+
+  async function handleClearAllProgress() {
+    setClearingProgress(true);
+    const res = await clearMyProgress();
+    setClearingProgress(false);
+    setClearProgressOpen(false);
+    if (res.ok) {
+      clearLocalWatchMarkers();
+      queryClient.setQueryData<typeof history>(
+        historyQuery.queryKey,
+        (current) => current?.map((item) => ({ ...item, marker: 0 })) ?? null,
       );
       void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
       void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
@@ -176,13 +209,23 @@ function Dashboard() {
             <h2 className="font-display text-xl font-semibold text-foreground">
               {t("dashboard_continueWatching")}
             </h2>
-            <Link
-              to="/library"
-              search={{ tab: "history" }}
-              className="text-xs font-medium text-primary hover:underline"
-            >
-              {t("dashboard_viewAll")}
-            </Link>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setClearProgressOpen(true)}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-destructive"
+              >
+                <Trash2 className="size-3.5" />
+                <span>{t("clear_actionBtn")}</span>
+              </button>
+              <Link
+                to="/library"
+                search={{ tab: "history" }}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                {t("dashboard_viewAll")}
+              </Link>
+            </div>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {continueWatching.map((entry) => {
@@ -318,6 +361,25 @@ function Dashboard() {
           {t("dashboard_sampleNotice")}
         </p>
       ) : null}
+
+      <AlertDialog open={clearProgressOpen} onOpenChange={setClearProgressOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("clear_progressTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("clear_progressDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("misc_cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={clearingProgress}
+              onClick={() => void handleClearAllProgress()}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {clearingProgress ? t("misc_loading") : t("clear_confirmAction")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

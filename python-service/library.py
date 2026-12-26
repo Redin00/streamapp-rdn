@@ -115,6 +115,69 @@ def clear_all_history(_: Dict[str, Any] = Depends(require_admin)) -> Response:
     return Response(status_code=204)
 
 
+@router.delete(
+    "/library/me",
+    status_code=204,
+    dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
+)
+def clear_my_library(account: Dict[str, Any] = Depends(current_account)) -> Response:
+    """Clear only the signed-in account's saved library items."""
+    with connect() as conn:
+        conn.execute("DELETE FROM library_items WHERE account_id = ?", (account["id"],))
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/history/markers/me",
+    status_code=204,
+    dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
+)
+def clear_my_markers(account: Dict[str, Any] = Depends(current_account)) -> Response:
+    """Reset all Continue Watching markers to 0 for the signed-in account, keeping history rows."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE watch_history SET marker = 0 WHERE account_id = ?",
+            (account["id"],),
+        )
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/history/me",
+    status_code=204,
+    dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
+)
+def clear_my_history(account: Dict[str, Any] = Depends(current_account)) -> Response:
+    """Clear only the signed-in account's watch history and resume markers."""
+    with connect() as conn:
+        conn.execute("DELETE FROM watch_history WHERE account_id = ?", (account["id"],))
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/watched/me",
+    status_code=204,
+    dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
+)
+def clear_my_watched(account: Dict[str, Any] = Depends(current_account)) -> Response:
+    """Clear only the signed-in account's watched movies and episodes checkmarks."""
+    with connect() as conn:
+        conn.execute("DELETE FROM watched_episodes WHERE account_id = ?", (account["id"],))
+    return Response(status_code=204)
+
+
+@router.delete(
+    "/lists/me",
+    status_code=204,
+    dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
+)
+def clear_my_lists(account: Dict[str, Any] = Depends(current_account)) -> Response:
+    """Clear only the signed-in account's custom lists (and their items via cascade)."""
+    with connect() as conn:
+        conn.execute("DELETE FROM custom_lists WHERE account_id = ?", (account["id"],))
+    return Response(status_code=204)
+
+
 @router.delete("/library/{slug}", status_code=204, dependencies=[Depends(limit_requests("library_write", 90, 60.0))])
 def remove_from_library(slug: str, account: Dict[str, Any] = Depends(current_account)) -> Response:
     slug = validate_slug(slug)

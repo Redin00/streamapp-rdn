@@ -6,6 +6,7 @@ import {
   Bookmark,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Film,
   FolderPlus,
@@ -35,6 +36,13 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -43,10 +51,17 @@ import {
   libraryQuery,
   profileStatsQuery,
   upcomingQuery,
+  watchedQuery,
 } from "@/lib/auth/queries";
 import type { CustomList, WatchEntry } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
 import {
+  clearLocalWatchMarkers,
+  clearMyCustomLists,
+  clearMyHistory,
+  clearMyLibrary,
+  clearMyProgress,
+  clearMyWatched,
   createCustomList,
   deleteCustomList,
   formatWatchPosition,
@@ -102,6 +117,7 @@ function formatAirDate(raw: string, locale: "it" | "en"): string {
 
 type HistoryTypeFilter = "all" | "movie" | "tv";
 type HistoryStatusFilter = "all" | "in_progress" | "completed";
+type ClearTarget = "progress" | "history" | "watched" | "library" | "lists";
 
 function LibraryPage() {
   const { tab: searchTab } = Route.useSearch();
@@ -129,6 +145,8 @@ function LibraryPage() {
   const [listDescInput, setListDescInput] = useState("");
   const [listSubmitting, setListSubmitting] = useState(false);
   const [deletingList, setDeletingList] = useState<CustomList | null>(null);
+  const [clearTarget, setClearTarget] = useState<ClearTarget | null>(null);
+  const [clearing, setClearing] = useState(false);
 
   // History filter UI state
   const [historyQueryText, setHistoryQueryText] = useState("");
@@ -255,6 +273,43 @@ function LibraryPage() {
     void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
   }
 
+  async function handleConfirmClear(target: ClearTarget) {
+    setClearing(true);
+    setError(null);
+    const res =
+      target === "progress"
+        ? await clearMyProgress()
+        : target === "history"
+          ? await clearMyHistory()
+          : target === "watched"
+            ? await clearMyWatched()
+            : target === "library"
+              ? await clearMyLibrary()
+              : await clearMyCustomLists();
+    setClearing(false);
+    setClearTarget(null);
+    if (!res.ok) {
+      setError(res.message);
+      return;
+    }
+    if (target === "progress" || target === "history") {
+      clearLocalWatchMarkers();
+      void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+    }
+    if (target === "watched") {
+      void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
+    }
+    if (target === "library") {
+      void queryClient.invalidateQueries({ queryKey: libraryQuery.queryKey });
+    }
+    if (target === "lists") {
+      setSelectedListId(null);
+      void queryClient.invalidateQueries({ queryKey: customListsQuery.queryKey });
+    }
+    void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: upcomingQuery(locale).queryKey });
+  }
+
   if (!history && !library) {
     return (
       <div className="space-y-4">
@@ -273,14 +328,71 @@ function LibraryPage() {
       : `${stats?.totalWatchedHours ?? 0} h`;
 
   const upcomingItems = upcomingState.data ?? [];
+  const hasProgress = (stats?.inProgressCount ?? 0) > 0;
+  const hasWatched = (stats?.moviesWatched ?? 0) + (stats?.episodesWatched ?? 0) > 0;
+  const hasHistory = (history?.length ?? 0) > 0;
+  const hasLibrary = (library?.length ?? 0) > 0;
+  const hasLists = (customLists?.length ?? 0) > 0;
+
+  const clearDialogCopy = clearTarget
+    ? clearTarget === "progress"
+      ? { title: t("clear_progressTitle"), desc: t("clear_progressDesc") }
+      : clearTarget === "history"
+        ? { title: t("clear_historyTitle"), desc: t("clear_historyDesc") }
+        : clearTarget === "watched"
+          ? { title: t("clear_watchedTitle"), desc: t("clear_watchedDesc") }
+          : clearTarget === "library"
+            ? { title: t("clear_libraryTitle"), desc: t("clear_libraryDesc") }
+            : { title: t("clear_listsTitle"), desc: t("clear_listsDesc") }
+    : null;
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="font-display text-3xl font-semibold text-foreground">
-          {t("library_title")}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t("library_everythingSavedOrPlayed")}</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-semibold text-foreground">
+            {t("library_title")}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("library_everythingSavedOrPlayed")}
+          </p>
+        </div>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" size="sm" className="gap-1.5" disabled={clearing}>
+              <Trash2 className="size-3.5" />
+              <span>{t("clear_manageData")}</span>
+              <ChevronDown className="size-3 opacity-60" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            <DropdownMenuItem disabled={!hasProgress} onClick={() => setClearTarget("progress")}>
+              {t("clear_progressLabel")}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!hasHistory} onClick={() => setClearTarget("history")}>
+              {t("clear_historyLabel")}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!hasWatched} onClick={() => setClearTarget("watched")}>
+              {t("clear_watchedLabel")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={!hasLibrary}
+              onClick={() => setClearTarget("library")}
+              className="text-destructive focus:text-destructive"
+            >
+              {t("clear_libraryLabel")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!hasLists}
+              onClick={() => setClearTarget("lists")}
+              className="text-destructive focus:text-destructive"
+            >
+              {t("clear_listsLabel")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {stats ? (
@@ -416,27 +528,42 @@ function LibraryPage() {
       {activeTab === "list" ? (
         <section className="space-y-4">
           {library && library.length > 0 ? (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-              {library.map((item) => (
-                <div key={item.slug} className="space-y-1.5">
-                  <TitleCard title={item.title} backTo="/library?tab=list" />
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="truncate text-[11px] text-muted-foreground">
-                      {t("library_addedAgo")} {formatDistanceToNow(item.addedAt, distanceOptions)}
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy === item.slug}
-                      onClick={() => void remove(item.slug)}
-                      className="h-6 shrink-0 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-                    >
-                      {t("library_remove")}
-                    </Button>
+            <>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={clearing}
+                  onClick={() => setClearTarget("library")}
+                  className="gap-1.5 text-xs text-muted-foreground hover:border-destructive/60 hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  {t("clear_libraryLabel")}
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+                {library.map((item) => (
+                  <div key={item.slug} className="space-y-1.5">
+                    <TitleCard title={item.title} backTo="/library?tab=list" />
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {t("library_addedAgo")} {formatDistanceToNow(item.addedAt, distanceOptions)}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy === item.slug}
+                        onClick={() => void remove(item.slug)}
+                        className="h-6 shrink-0 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                      >
+                        {t("library_remove")}
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            </>
           ) : (
             <p className="text-sm text-muted-foreground">{t("library_noWatchlistSub")}</p>
           )}
@@ -622,6 +749,20 @@ function LibraryPage() {
                   </button>
                 ))}
               </div>
+
+              {hasHistory ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={clearing}
+                  onClick={() => setClearTarget("history")}
+                  className="gap-1.5 text-xs text-muted-foreground hover:border-destructive/60 hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  {t("clear_historyLabel")}
+                </Button>
+              ) : null}
             </div>
           </div>
 
@@ -818,6 +959,31 @@ function LibraryPage() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {t("lists_delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog
+        open={Boolean(clearTarget)}
+        onOpenChange={(open) => {
+          if (!open) setClearTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{clearDialogCopy?.title ?? ""}</AlertDialogTitle>
+            <AlertDialogDescription>{clearDialogCopy?.desc ?? ""}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("misc_cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={clearing}
+              onClick={() => {
+                if (clearTarget) void handleConfirmClear(clearTarget);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {clearing ? t("misc_loading") : t("clear_confirmAction")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

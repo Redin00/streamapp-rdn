@@ -448,3 +448,81 @@ export const getUpcoming = createServerFn({ method: "GET" })
       return [];
     }
   });
+
+/* -------------------------------------------------------------------------- */
+/* Per-user self-clear actions                                                */
+/* -------------------------------------------------------------------------- */
+
+export const clearMyHistory = createServerFn({ method: "POST" }).handler(
+  async (): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>("/history/me", { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  },
+);
+
+export const clearMyProgress = createServerFn({ method: "POST" }).handler(
+  async (): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>("/history/markers/me", { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  },
+);
+
+export const clearMyWatched = createServerFn({ method: "POST" }).handler(
+  async (): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>("/watched/me", { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  },
+);
+
+export const clearMyLibrary = createServerFn({ method: "POST" }).handler(
+  async (): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>("/library/me", { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  },
+);
+
+export const clearMyCustomLists = createServerFn({ method: "POST" }).handler(
+  async (): Promise<MutationResult<null>> => {
+    try {
+      await serviceFetch<void>("/lists/me", { method: "DELETE" });
+      return { ok: true, data: null };
+    } catch (error) {
+      return { ok: false, message: messageFor(error) };
+    }
+  },
+);
+
+/** Remove cached client-side watch markers so cleared progress does not resurrect from localStorage. */
+export function clearLocalWatchMarkers(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith("watch-marker:")) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}

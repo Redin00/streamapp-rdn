@@ -480,6 +480,28 @@ export const EN = {
   expAudio_disable: "Turn off",
   expAudio_offsetLabel: "Audio offset (seconds)",
   expAudio_resetOffset: "Reset offset to default (0.5s)",
+  clear_manageData: "Manage data",
+  clear_actionBtn: "Clear",
+  clear_confirmAction: "Yes, clear",
+  clear_progressLabel: "Clear Continue Watching",
+  clear_progressTitle: "Clear Continue Watching?",
+  clear_progressDesc:
+    "Resets all playback resume positions to 0 while keeping your watch history intact.",
+  clear_historyLabel: "Clear watch history",
+  clear_historyTitle: "Clear your watch history?",
+  clear_historyDesc:
+    "Removes all recently watched entries and resume markers from your profile. Watched checkmarks and saved titles stay untouched.",
+  clear_watchedLabel: "Clear watched episodes & films",
+  clear_watchedTitle: "Reset watched checkmarks?",
+  clear_watchedDesc:
+    "Removes all watched checkmarks from your movies and TV episodes for this profile.",
+  clear_libraryLabel: "Clear My List",
+  clear_libraryTitle: "Clear your saved watchlist?",
+  clear_libraryDesc: "Removes all saved titles from My List for this profile.",
+  clear_listsLabel: "Delete all custom lists",
+  clear_listsTitle: "Delete all your custom lists?",
+  clear_listsDesc:
+    "Permanently deletes all custom lists you created on this profile and their items.",
 } as const;
 export const IT = {
   nav_browse: "Esplora",
@@ -912,5 +934,26 @@ export const IT = {
   expAudio_disable: "Disattiva",
   expAudio_offsetLabel: "Offset audio (secondi)",
   expAudio_resetOffset: "Ripristina offset predefinito (0.5s)",
+  clear_manageData: "Gestisci dati",
+  clear_actionBtn: "Svuota",
+  clear_confirmAction: "Sì, svuota",
+  clear_progressLabel: "Svuota Continua a guardare",
+  clear_progressTitle: "Svuotare Continua a guardare?",
+  clear_progressDesc:
+    "Azzera tutti i minutaggi di ripresa mantenendo intatta la tua cronologia visioni.",
+  clear_historyLabel: "Svuota cronologia visioni",
+  clear_historyTitle: "Svuotare la cronologia visioni?",
+  clear_historyDesc:
+    "Rimuove tutte le visioni recenti e i progressi salvati dal tuo profilo. Le spunte dei titoli visti e i preferiti restano intatti.",
+  clear_watchedLabel: "Azzera film ed episodi visti",
+  clear_watchedTitle: "Azzerare tutte le spunte visti?",
+  clear_watchedDesc: 'Rimuove tutte le spunte "visto" da film ed episodi sul tuo profilo.',
+  clear_libraryLabel: "Svuota La mia lista",
+  clear_libraryTitle: "Svuotare La mia lista?",
+  clear_libraryDesc: "Rimuove tutti i titoli salvati nei preferiti di questo profilo.",
+  clear_listsLabel: "Elimina tutte le liste personalizzate",
+  clear_listsTitle: "Eliminare tutte le liste personalizzate?",
+  clear_listsDesc:
+    "Elimina definitivamente tutte le liste personalizzate create su questo profilo e i relativi titoli.",
 } as const;
 export type Translations = typeof EN;
