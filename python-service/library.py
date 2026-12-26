@@ -330,7 +330,13 @@ def update_marker(
             INSERT INTO watch_history (account_id, slug, season, episode, snapshot, watched_at, marker)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account_id, slug, season, episode)
-            DO UPDATE SET marker = excluded.marker
+            DO UPDATE SET
+                marker = excluded.marker,
+                snapshot = excluded.snapshot,
+                watched_at = CASE
+                    WHEN excluded.marker > 0 THEN excluded.watched_at
+                    ELSE watch_history.watched_at
+                END
             """,
             (
                 account["id"],

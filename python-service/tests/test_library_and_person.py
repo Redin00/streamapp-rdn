@@ -468,6 +468,48 @@ class TestLibraryAndPerson(unittest.TestCase):
         self.assertEqual(len(self.client.get("/library", headers=self.bob_headers).json()), 1)
         self.assertEqual(len(self.client.get("/lists", headers=self.bob_headers).json()), 1)
 
+    def test_update_marker_refreshes_watched_at_only_when_positive(self) -> None:
+        m1 = _sample_snapshot(550, "550-movie-fight-club", "Fight Club", "movie", runtime=139)
+        m2 = _sample_snapshot(603, "603-movie-the-matrix", "The Matrix", "movie", runtime=136)
+
+        with patch("library.now", return_value=1000):
+            self.client.post(
+                "/history/marker",
+                headers=self.alice_headers,
+                json={"slug": m1["slug"], "snapshot": m1, "season": 0, "episode": 0, "marker": 120},
+            )
+        with patch("library.now", return_value=2000):
+            self.client.post(
+                "/history/marker",
+                headers=self.alice_headers,
+                json={"slug": m2["slug"], "snapshot": m2, "season": 0, "episode": 0, "marker": 240},
+            )
+
+        hist_before = self.client.get("/history", headers=self.alice_headers).json()
+        self.assertEqual([h["slug"] for h in hist_before], [m2["slug"], m1["slug"]])
+
+        # Resuming m1 with a positive marker bumps it back to the top of Continue Watching
+        with patch("library.now", return_value=3000):
+            self.client.post(
+                "/history/marker",
+                headers=self.alice_headers,
+                json={"slug": m1["slug"], "snapshot": m1, "season": 0, "episode": 0, "marker": 600},
+            )
+        hist_after = self.client.get("/history", headers=self.alice_headers).json()
+        self.assertEqual([h["slug"] for h in hist_after], [m1["slug"], m2["slug"]])
+        self.assertEqual(hist_after[0]["watchedAt"], 3000)
+
+        # Completing/clearing m2 (marker=0) keeps its original watchedAt instead of bumping it
+        with patch("library.now", return_value=4000):
+            self.client.post(
+                "/history/marker",
+                headers=self.alice_headers,
+                json={"slug": m2["slug"], "snapshot": m2, "season": 0, "episode": 0, "marker": 0},
+            )
+        hist_final = self.client.get("/history", headers=self.alice_headers).json()
+        self.assertEqual([h["slug"] for h in hist_final], [m1["slug"], m2["slug"]])
+        self.assertEqual(hist_final[1]["watchedAt"], 2000)
+
 
 if __name__ == "__main__":
     unittest.main()

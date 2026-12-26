@@ -417,6 +417,7 @@ function WatchPage() {
         attempts: 0,
         lastSentAt: 0,
         createdAt: Date.now(),
+        activeSince: Date.now(),
       };
     }
   }, []);
@@ -425,7 +426,12 @@ function WatchPage() {
 
   const [marker, setMarker] = useState<number | null>(null);
   const [markerLoaded, setMarkerLoaded] = useState(false);
+  const markerLoadedRef = useRef(false);
+  markerLoadedRef.current = markerLoaded;
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPersistedAtRef = useRef<number>(0);
+  const lastPersistedSecRef = useRef<number>(-1);
+  const hasValidPlaybackProgressRef = useRef<boolean>(false);
   const playLoggedRef = useRef(false);
   const latestSecondsRef = useRef<number | null>(null);
   const [hasPlayerTelemetry, setHasPlayerTelemetry] = useState(false);
@@ -447,6 +453,9 @@ function WatchPage() {
     attempts: number;
     lastSentAt: number;
     createdAt: number;
+    /** Starts counting only once playback/timeupdate begins so waiting to press Play never expires resume. */
+    activeSince: number | null;
+    isResume?: boolean | undefined;
   } | null>(null);
   const [bingeServerName, setBingeServerName] = useState<string | null>(null);
   const [fallbackTimerRunning, setFallbackTimerRunning] = useState(false);
@@ -776,12 +785,20 @@ function WatchPage() {
           providerToUse === "bingeapi" &&
           ((numericStart !== undefined && numericStart > 0) || autoplay !== undefined)
         ) {
+          const isResume =
+            !isRemoteTriggered &&
+            !partyRef.current.room &&
+            autoplay === undefined &&
+            numericStart !== undefined &&
+            numericStart > 0;
           pendingBingeSeekRef.current = {
             time: numericStart ?? 0,
             autoplay,
             attempts: 0,
             lastSentAt: 0,
             createdAt: now,
+            activeSince: isResume ? null : now,
+            isResume,
           };
         } else {
           pendingBingeSeekRef.current = null;
@@ -920,6 +937,7 @@ function WatchPage() {
             attempts: 1,
             lastSentAt: Date.now(),
             createdAt: Date.now(),
+            activeSince: Date.now(),
           };
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
         } else {
@@ -991,6 +1009,7 @@ function WatchPage() {
             attempts: 1,
             lastSentAt: Date.now(),
             createdAt: Date.now(),
+            activeSince: Date.now(),
           };
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
         } else {
@@ -1059,6 +1078,7 @@ function WatchPage() {
           attempts: 1,
           lastSentAt: Date.now(),
           createdAt: Date.now(),
+          activeSince: Date.now(),
         };
         sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
       } else {
@@ -1224,10 +1244,14 @@ function WatchPage() {
   useEffect(() => {
     if (activeMediaKeyRef.current !== currentMediaKey) {
       activeMediaKeyRef.current = currentMediaKey;
-      latestSecondsRef.current = 0;
+      latestSecondsRef.current = null;
+      hasValidPlaybackProgressRef.current = false;
+      lastPersistedAtRef.current = 0;
+      lastPersistedSecRef.current = -1;
       lastKnownDurationRef.current = 0;
       lastReloadMetaRef.current = null;
       lastRemoteReloadRef.current = 0;
+      pendingBingeSeekRef.current = null;
       pendingSeekEventAtRef.current = 0;
       lastSeekActivityAtRef.current = 0;
       if (pauseDebounceRef.current) {
@@ -1425,7 +1449,13 @@ function WatchPage() {
       }
 
       lastReloadMetaRef.current = null;
-      reloadPlayer(curTime > 0 ? curTime : undefined, isLocalPlaying, newLang, false, nextProvider);
+      reloadPlayer(
+        curTime > 0 ? curTime : undefined,
+        party.room ? isLocalPlaying : isLocalPlaying ? true : undefined,
+        newLang,
+        false,
+        nextProvider,
+      );
     },
     [
       player,
@@ -1469,7 +1499,7 @@ function WatchPage() {
       lastReloadMetaRef.current = null;
       reloadPlayer(
         curTime > 0 ? curTime : undefined,
-        isLocalPlayingRef.current,
+        party.room ? isLocalPlayingRef.current : isLocalPlayingRef.current ? true : undefined,
         selectedLang,
         false,
         newProvider,
@@ -1763,6 +1793,9 @@ function WatchPage() {
     let cancelled = false;
     setMarker(null);
     setMarkerLoaded(false);
+    hasValidPlaybackProgressRef.current = false;
+    lastPersistedAtRef.current = 0;
+    lastPersistedSecRef.current = -1;
 
     (async () => {
       const watched = await getWatchMarker({
@@ -1790,9 +1823,51 @@ function WatchPage() {
     };
   }, [title, slug, season, episode]);
 
+  function upsertHistoryCache(clamped: number, bumpWatchedAt: boolean) {
+    if (!title) return;
+    const snapshot = {
+      id: title.id,
+      slug: title.slug,
+      name: title.name,
+      type: title.type,
+      year: title.year,
+      score: title.score,
+      posterUrl: title.posterUrl,
+      backdropUrl: title.backdropUrl,
+      genres: title.genres,
+      seasonsCount: title.seasonsCount,
+      runtime: title.runtime,
+    };
+    queryClient.setQueryData<WatchEntry[] | null>(historyQuery.queryKey, (current) => {
+      if (!current) return current;
+      const existing = current.find(
+        (entry) => entry.slug === slug && entry.season === season && entry.episode === episode,
+      );
+      const nextEntry: WatchEntry = {
+        slug,
+        season,
+        episode,
+        title: snapshot,
+        watchedAt: bumpWatchedAt ? Date.now() : (existing?.watchedAt ?? Date.now()),
+        marker: clamped,
+      };
+      if (!bumpWatchedAt && existing) {
+        return current.map((entry) =>
+          entry.slug === slug && entry.season === season && entry.episode === episode
+            ? nextEntry
+            : entry,
+        );
+      }
+      const rest = current.filter(
+        (entry) => !(entry.slug === slug && entry.season === season && entry.episode === episode),
+      );
+      return [nextEntry, ...rest];
+    });
+  }
+
   // Record a play row the moment playback has a resolvable source, so the
   // title shows up in "recently watched" and resume can find a marker row
-  // even if the user stops before the debounced marker write fires.
+  // even if the user stops before the throttled marker write fires.
   useEffect(() => {
     if (!title || (!playlistUrl && !embedUrl)) return;
 
@@ -1800,28 +1875,44 @@ function WatchPage() {
     playLoggedRef.current = false;
 
     (async () => {
-      await recordPlay({
+      const res = await recordPlay({
         data: { slug, title, season, episode },
       });
       if (cancelled) return;
       playLoggedRef.current = true;
+      if (res.ok) {
+        void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+      }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [title, playlistUrl, embedUrl, slug, season, episode]);
+  }, [title, playlistUrl, embedUrl, slug, season, episode, queryClient]);
 
-  // Debounced persistence of the current playback position.
+  // Flush final valid playback position on unmount/episode change (never overwrite a saved
+  // marker with 0 if the user left before playback actually started).
   useEffect(() => {
     return () => {
-      const seconds = latestSecondsRef.current;
-      if (seconds !== null && Number.isFinite(seconds)) {
-        if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
+      if (saveDebounceRef.current) {
+        clearTimeout(saveDebounceRef.current);
         saveDebounceRef.current = null;
+      }
+      const seconds = latestSecondsRef.current;
+      if (
+        markerLoadedRef.current &&
+        hasValidPlaybackProgressRef.current &&
+        seconds !== null &&
+        Number.isFinite(seconds) &&
+        title
+      ) {
         const clamped = Math.max(0, Math.round(seconds));
+        upsertHistoryCache(clamped, clamped > 0);
         void updateWatchMarker({
           data: { slug, title, season, episode, marker: clamped },
+        }).finally(() => {
+          void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+          void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
         });
         try {
           const key = `watch-marker:${slug}:${season}:${episode}`;
@@ -1830,8 +1921,10 @@ function WatchPage() {
           // Ignore quota/storage errors — the server write is the source of truth.
         }
       }
-      latestSecondsRef.current = 0;
+      latestSecondsRef.current = null;
+      hasValidPlaybackProgressRef.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, title, season, episode]);
 
   function saveCompletedMarkerToStorage() {
@@ -1839,6 +1932,9 @@ function WatchPage() {
     if (!title) return;
     if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
     saveDebounceRef.current = null;
+    lastPersistedAtRef.current = Date.now();
+    lastPersistedSecRef.current = 0;
+    upsertHistoryCache(0, false);
     void updateWatchMarker({
       data: { slug, title, season, episode, marker: 0 },
     });
@@ -1876,30 +1972,56 @@ function WatchPage() {
   }
 
   function persistMarker(seconds: number, immediate = false) {
-    if (!markerLoaded) return;
+    if (!markerLoadedRef.current || !title) return;
+    // Never overwrite a saved Continue Watching marker with pre-seek 0s packets while resuming
+    const pending = pendingBingeSeekRef.current;
+    if (pending && pending.time > 3 && Math.abs(seconds - pending.time) > 5) {
+      return;
+    }
+
     latestSecondsRef.current = seconds;
-    const isCompleted = playbackDurationSeconds > 0 && seconds >= playbackDurationSeconds;
+    hasValidPlaybackProgressRef.current = true;
+
+    const effectiveDuration =
+      lastKnownDurationRef.current >= 60
+        ? lastKnownDurationRef.current
+        : playbackDurationSeconds >= 60
+          ? playbackDurationSeconds
+          : 0;
+    const isCompleted = effectiveDuration > 0 && seconds > 30 && seconds >= effectiveDuration - 10;
     const markerValue = isCompleted ? 0 : seconds;
     if (isCompleted) {
       clearCompletedMarker();
     }
-    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current);
-    const save = () => {
-      saveDebounceRef.current = null;
+
+    const commitSave = (forceImmediate: boolean) => {
+      if (saveDebounceRef.current) {
+        clearTimeout(saveDebounceRef.current);
+        saveDebounceRef.current = null;
+      }
       if (!title) return;
-      const clamped = Math.max(0, Math.round(markerValue));
+      const latest = latestSecondsRef.current ?? markerValue;
+      const latestCompleted =
+        effectiveDuration > 0 && latest > 30 && latest >= effectiveDuration - 10;
+      const clamped = Math.max(0, Math.round(latestCompleted ? 0 : latest));
+      const nowMs = Date.now();
+      if (
+        !forceImmediate &&
+        clamped === lastPersistedSecRef.current &&
+        nowMs - lastPersistedAtRef.current < 15_000
+      ) {
+        return;
+      }
+      lastPersistedAtRef.current = nowMs;
+      lastPersistedSecRef.current = clamped;
+      upsertHistoryCache(clamped, clamped > 0);
       void updateWatchMarker({
         data: { slug, title, season, episode, marker: clamped },
+      }).then((res) => {
+        if (res.ok) {
+          void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+        }
       });
-      queryClient.setQueryData<WatchEntry[] | null>(
-        historyQuery.queryKey,
-        (current) =>
-          current?.map((entry) =>
-            entry.slug === slug && entry.season === season && entry.episode === episode
-              ? { ...entry, marker: clamped }
-              : entry,
-          ) ?? null,
-      );
       try {
         const key = `watch-marker:${slug}:${season}:${episode}`;
         localStorage.setItem(key, String(clamped));
@@ -1907,25 +2029,52 @@ function WatchPage() {
         // Ignore quota/storage errors — the server write is the source of truth.
       }
     };
+
     if (immediate) {
-      save();
-    } else {
-      saveDebounceRef.current = setTimeout(save, 2000);
+      commitSave(true);
+      return;
+    }
+
+    // Periodic throttle (every 5s) instead of reset-debounce so frequent BingeAPI timeupdates
+    // (250-1000ms) never starve persistence during continuous playback.
+    const elapsed = Date.now() - lastPersistedAtRef.current;
+    if (elapsed >= 5000) {
+      commitSave(false);
+    } else if (!saveDebounceRef.current) {
+      saveDebounceRef.current = setTimeout(() => {
+        saveDebounceRef.current = null;
+        commitSave(false);
+      }, 5000 - elapsed);
     }
   }
 
   function flushMarker() {
     const seconds = latestSecondsRef.current;
-    if (seconds === null || !title) return;
+    if (
+      !markerLoadedRef.current ||
+      !hasValidPlaybackProgressRef.current ||
+      seconds === null ||
+      !title
+    ) {
+      return;
+    }
     persistMarker(seconds, true);
   }
 
   useEffect(() => {
     if (!markerLoaded) return;
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushMarker();
+      }
+    };
+
     window.addEventListener("pagehide", flushMarker);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("pagehide", flushMarker);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [markerLoaded, slug, title, season, episode]);
@@ -2166,40 +2315,53 @@ function WatchPage() {
       if (rawRecord["source"] === "bingeapi_player" && typeof rawRecord["event"] === "string") {
         const ev = rawRecord["event"].toLowerCase();
         const info = rawRecord["info"];
+        const infoObj =
+          info && typeof info === "object" ? (info as Record<string, unknown>) : null;
+        const extractTime = (val: unknown, obj: Record<string, unknown> | null) =>
+          toValidSeconds(val) ??
+          (obj
+            ? (toValidSeconds(obj["currentTime"]) ??
+              toValidSeconds(obj["time"]) ??
+              toValidSeconds(obj["position"]) ??
+              toValidSeconds(obj["seconds"]))
+            : null);
+        const extractDur = (val: unknown, obj: Record<string, unknown> | null) =>
+          toValidSeconds(val) ?? (obj ? toValidSeconds(obj["duration"]) : null);
+
         if (ev === "duration") {
           return {
             eventName: "duration",
             seconds: null,
-            totalDuration: toValidSeconds(info),
+            totalDuration: extractDur(info, infoObj),
             pauseReason: "",
             oldState: "",
           };
         }
-        if (ev === "time") {
-          const sec = toValidSeconds(info);
+        if (ev === "time" || ev === "timeupdate") {
+          const sec = extractTime(info, infoObj);
           return sec !== null
             ? {
                 eventName: "timeupdate",
                 seconds: sec,
-                totalDuration: null,
+                totalDuration: extractDur(null, infoObj),
                 pauseReason: "",
                 oldState: "",
               }
             : null;
         }
-        if (ev === "seek") {
+        if (ev === "seek" || ev === "seeked") {
           return {
             eventName: "seeked",
-            seconds: toValidSeconds(info),
+            seconds: extractTime(info, infoObj),
             totalDuration: null,
             pauseReason: "",
             oldState: "",
           };
         }
-        if (ev === "play" || ev === "pause" || ev === "ended") {
+        if (ev === "play" || ev === "playing" || ev === "pause" || ev === "ended") {
           return {
-            eventName: ev,
-            seconds: null,
+            eventName: ev === "playing" ? "play" : ev,
+            seconds: extractTime(info, infoObj),
             totalDuration: null,
             pauseReason: "",
             oldState: "",
@@ -2374,52 +2536,93 @@ function WatchPage() {
         ) {
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
         }
-        // Apply pending resume / room-join seek & autoplay reliably across BingeAPI startup
-        // (keeps retrying up to 5 times / 15s until BingeAPI actually reports time near target,
-        // and suppresses outgoing echoes so 00:00 never overwrites the room timestamp)
+        // Apply pending resume / room-join seek & autoplay reliably across BingeAPI startup:
+        // - For solo resume, do NOT expire while waiting for the user to press Play; start the
+        //   convergence window only once BingeAPI actually starts emitting play/timeupdate.
+        // - Reset cleanly on internal BingeAPI `serverchange` failover so resume never drops.
+        // - Block pre-seek 0s updates from clobbering the saved Continue Watching marker.
         const pending = pendingBingeSeekRef.current;
         if (pending) {
           const nowMs = Date.now();
           if (eventName === "serverchange") {
-            // Re-arm seek immediately after an internal BingeAPI server failover
             pending.lastSentAt = 0;
+            pending.attempts = 0;
+            if (pending.isResume) {
+              pending.activeSince = null;
+            }
             return;
           }
           if (eventName === "duration") {
             if (totalDuration !== null && totalDuration > 0) {
               lastKnownDurationRef.current = totalDuration;
             }
-          }
-          const converged =
-            seconds !== null && (pending.time <= 0 || Math.abs(seconds - pending.time) <= 3.5);
-          const expired = pending.attempts >= 5 || nowMs - pending.createdAt > 15_000;
-
-          if (converged || expired) {
-            pendingBingeSeekRef.current = null;
-          } else if (
-            (eventName === "duration" || eventName === "play" || eventName === "timeupdate") &&
-            nowMs - pending.lastSentAt >= 1200
-          ) {
-            pending.attempts += 1;
-            pending.lastSentAt = nowMs;
-            lastRemoteReloadRef.current = nowMs;
-            if (pending.time > 0) {
+            // Send an eager pre-play seek once without consuming playback convergence attempts
+            if (pending.time > 0 && pending.lastSentAt === 0) {
+              pending.lastSentAt = nowMs;
               sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", pending.time);
-            }
-            if (pending.autoplay === true) {
-              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
-            } else if (pending.autoplay === false) {
-              sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+              if (pending.autoplay === true) {
+                sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+              } else if (pending.autoplay === false) {
+                sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+              }
             }
             return;
-          } else if (
-            eventName === "timeupdate" &&
-            pending.time > 3 &&
-            seconds !== null &&
-            Math.abs(seconds - pending.time) > 5
+          }
+          if (
+            (eventName === "seeked" || eventName === "seek") &&
+            pending.attempts >= 1 &&
+            nowMs - pending.lastSentAt >= 1200 &&
+            seconds !== null
           ) {
-            // Still converging — ignore pre-seek 0s update so room/marker isn't clobbered
-            return;
+            if (Math.abs(seconds - pending.time) <= 4.5 || pending.isResume) {
+              pendingBingeSeekRef.current = null;
+            }
+          }
+          if (pendingBingeSeekRef.current) {
+            if (
+              pending.activeSince === null &&
+              (eventName === "play" || eventName === "timeupdate")
+            ) {
+              pending.activeSince = nowMs;
+            }
+            const converged =
+              seconds !== null && (pending.time <= 0 || Math.abs(seconds - pending.time) <= 4.0);
+            const expired =
+              pending.attempts >= 8 ||
+              (pending.activeSince !== null && nowMs - pending.activeSince > 20_000);
+
+            if (converged || expired) {
+              pendingBingeSeekRef.current = null;
+            } else if (
+              (eventName === "play" && nowMs - pending.lastSentAt >= 350) ||
+              (eventName === "timeupdate" && nowMs - pending.lastSentAt >= 1000)
+            ) {
+              pending.attempts += 1;
+              pending.lastSentAt = nowMs;
+              lastRemoteReloadRef.current = nowMs;
+              if (pending.time > 0) {
+                sendBingeCommand(
+                  iframeRef.current,
+                  activeEmbedUrlRef.current,
+                  "seek",
+                  pending.time,
+                );
+              }
+              if (pending.autoplay === true) {
+                sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
+              } else if (pending.autoplay === false) {
+                sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
+              }
+              return;
+            } else if (
+              eventName === "timeupdate" &&
+              pending.time > 3 &&
+              seconds !== null &&
+              Math.abs(seconds - pending.time) > 5
+            ) {
+              // Still converging — ignore pre-seek 0s update so room/marker isn't clobbered
+              return;
+            }
           }
         }
         if (eventName === "duration") {
@@ -2560,7 +2763,7 @@ function WatchPage() {
           }
           const targetSec = latestSecondsRef.current ?? curSec;
           const knownDur = lastKnownDurationRef.current;
-          if (knownDur > 0 && targetSec >= knownDur - 3) {
+          if (knownDur >= 60 && targetSec > 30 && targetSec >= knownDur - 3) {
             setIsEnded(true);
             isEndedRef.current = true;
             setIsLocalPlaying(false);
@@ -2618,7 +2821,7 @@ function WatchPage() {
 
       // Update saved marker to 0 if near the actual end, without resetting latestSecondsRef
       const knownDur = lastKnownDurationRef.current;
-      if (seconds !== null && knownDur > 0 && seconds >= knownDur - 8) {
+      if (seconds !== null && knownDur >= 60 && seconds > 30 && seconds >= knownDur - 8) {
         saveCompletedMarkerRef.current();
       }
 
@@ -2664,7 +2867,8 @@ function WatchPage() {
       // 3. Pause events
       if (eventName === "pause") {
         const curSec = seconds ?? latestSecondsRef.current ?? 0;
-        const isNearEnd = isEndedRef.current || (knownDur > 0 && curSec >= knownDur - 3);
+        const isNearEnd =
+          isEndedRef.current || (knownDur >= 60 && curSec > 30 && curSec >= knownDur - 3);
 
         if (isNearEnd) {
           setIsEnded(true);
