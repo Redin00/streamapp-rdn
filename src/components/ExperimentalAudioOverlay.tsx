@@ -59,8 +59,12 @@ export const DEFAULT_EXP_AUDIO_OFFSET = 0.5;
 
 /** Typical latency between sending `play` via postMessage and BingeAPI rendering the next frame. */
 const BINGE_WAKEUP_LEAD_SEC = 0.16;
+/** Slightly higher wakeup lead on iOS WebKit when unpausing muted BingeAPI. */
+const IOS_BINGE_WAKEUP_LEAD_SEC = 0.25;
 /** How far ahead to live-seek BingeAPI when behind Vixsrc so we can read its real keyframe and pause-hold. */
 const LIVE_OVERSHOOT_LEAD_SEC = 2.6;
+/** Larger overshoot on iOS mobile networks/HLS to absorb keyframe snap + segment buffer time. */
+const IOS_LIVE_OVERSHOOT_LEAD_SEC = 3.5;
 /** How many seconds earlier than BingeAPI's paused time to start Vixsrc on reload. */
 const VIXSRC_PRELOAD_LEAD_SEC = 2;
 
@@ -291,10 +295,11 @@ export function ExperimentalAudioOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Enter calm synced mode once startup error is within ±0.35s (or settle attempts exhausted). */
+  /** Enter calm synced mode (or return to manual mode on iOS) once error is within ±0.35s. */
   const markFullySynced = useCallback((nowMs: number) => {
-    setPhase("synced");
-    phaseRef.current = "synced";
+    const nextPhase: SyncPhase = isIosRef.current ? "manual" : "synced";
+    setPhase(nextPhase);
+    phaseRef.current = nextPhase;
     syncedSinceRef.current = nowMs;
     lastCorrectionAtRef.current = nowMs;
     driftStreakRef.current = { dir: 0, count: 0 };
@@ -343,13 +348,18 @@ export function ExperimentalAudioOverlay({
       driftStreakRef.current = { dir: 0, count: 0 };
       lastCorrectionAtRef.current = nowMs;
 
-      if (diff > 0.2 && diff <= 7.0) {
+      const wakeupLead = isIosRef.current ? IOS_BINGE_WAKEUP_LEAD_SEC : BINGE_WAKEUP_LEAD_SEC;
+      const overshootLead = isIosRef.current
+        ? IOS_LIVE_OVERSHOOT_LEAD_SEC
+        : LIVE_OVERSHOOT_LEAD_SEC;
+
+      if (diff > 0.2 && diff <= 10.0) {
         // BingeAPI is AHEAD -> pure zero-seek pause-hold!
         holdBingeTimeRef.current = bingeSec;
         setPhase("holding");
         phaseRef.current = "holding";
         onSyncBingePause();
-        const delayMs = Math.max(0, Math.round((diff - BINGE_WAKEUP_LEAD_SEC) * 1000));
+        const delayMs = Math.max(0, Math.round((diff - wakeupLead) * 1000));
         if (delayMs <= 40) {
           releaseBingeToSettle();
         } else {
@@ -361,9 +371,9 @@ export function ExperimentalAudioOverlay({
           }, delayMs);
         }
       } else {
-        // BingeAPI is BEHIND (or >7s off): seek while PLAYING slightly ahead (+2.6s),
+        // BingeAPI is BEHIND (or >10s off): seek while PLAYING ahead of Vixsrc,
         // then stay in `settling` so we read BingeAPI's REAL post-seek keyframe and pause-hold cleanly!
-        const liveOvershootTarget = Math.max(0, expectedBinge + LIVE_OVERSHOOT_LEAD_SEC);
+        const liveOvershootTarget = Math.max(0, expectedBinge + overshootLead);
         setPhase("settling");
         phaseRef.current = "settling";
         settleStartedAtRef.current = nowMs;
@@ -387,10 +397,11 @@ export function ExperimentalAudioOverlay({
    */
   const handleWaitingVixTick = useCallback(
     (vixSec: number) => {
+      const wakeupLead = isIosRef.current ? IOS_BINGE_WAKEUP_LEAD_SEC : BINGE_WAKEUP_LEAD_SEC;
       const targetBingeForVix = Math.max(0, vixSec - latestOffsetRef.current);
       const remainingSec = holdBingeTimeRef.current - targetBingeForVix;
 
-      if (remainingSec <= BINGE_WAKEUP_LEAD_SEC) {
+      if (remainingSec <= wakeupLead) {
         // Vixsrc reached (or passed) BingeAPI's paused position -> unpause & let settling lock!
         releaseBingeToSettle();
         return;
@@ -406,7 +417,7 @@ export function ExperimentalAudioOverlay({
       setPhase("holding");
       phaseRef.current = "holding";
       clearReleaseTimer();
-      const delayMs = Math.max(0, Math.round((remainingSec - BINGE_WAKEUP_LEAD_SEC) * 1000));
+      const delayMs = Math.max(0, Math.round((remainingSec - wakeupLead) * 1000));
       if (delayMs <= 40) {
         releaseBingeToSettle();
       } else {
@@ -494,16 +505,20 @@ export function ExperimentalAudioOverlay({
     ],
   );
 
-  /** iOS manual mode: jump Vixsrc to BingeAPI's current timestamp + offset, pause BingeAPI,
-   * and resume/align BingeAPI as soon as the user taps Play inside Vixsrc. */
+  /** iOS manual mode: preload Vixsrc 2s before BingeAPI's current timestamp + offset,
+   * hold BingeAPI paused hot in RAM, and unpause without seeking on the exact tick Vixsrc catches up. */
   const resyncVixsrcToBingeIos = useCallback(() => {
     clearReleaseTimer();
     const nowMs = Date.now();
     const currentBinge = Math.max(0, getLiveBingeTime(nowMs));
     holdBingeTimeRef.current = currentBinge;
+    settleAttemptsRef.current = 0;
 
     const rawStart = currentBinge + latestOffsetRef.current;
-    const targetStart = Math.max(1, Math.floor(rawStart));
+    const targetStart =
+      currentBinge >= 3
+        ? Math.max(1, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
+        : Math.max(1, Math.floor(rawStart));
     expectedStartAtRef.current = targetStart;
     iframeMountedAtRef.current = nowMs;
     prevVixTimeRef.current = null;
@@ -543,9 +558,9 @@ export function ExperimentalAudioOverlay({
 
   /** Smart single-button iOS resync:
    * - If the user scrubbed BingeAPI (or Vixsrc isn't playing near BingeAPI's spot, >10s apart),
-   *   reload Vixsrc at BingeAPI's current timestamp so you can skip forward/back from BingeAPI.
-   * - Otherwise (both players are already near the same spot), live-align BingeAPI to Vixsrc
-   *   instantly without reloading Vixsrc. */
+   *   reload Vixsrc 2s before BingeAPI's position so we can zero-seek lock when Vixsrc plays.
+   * - Otherwise (both players are already near the same spot), run our precision pause-hold /
+   *   overshoot + settling alignment on BingeAPI without reloading Vixsrc. */
   const handleIosSmartResync = useCallback(() => {
     const nowMs = Date.now();
     const liveVix = getLiveVixTime(nowMs);
@@ -553,20 +568,20 @@ export function ExperimentalAudioOverlay({
     const expectedBinge = liveVix !== null ? Math.max(0, liveVix - latestOffsetRef.current) : null;
     const farApart = expectedBinge === null || Math.abs(liveBinge - expectedBinge) > 10;
 
-    if (iosBingeSeekedRef.current || farApart) {
+    if (iosBingeSeekedRef.current || farApart || liveVix === null) {
       iosBingeSeekedRef.current = false;
       resyncVixsrcToBingeIos();
       return;
     }
 
     onRequestMuteBinge();
-    onSyncBingeLiveSeek(expectedBinge);
-    setMeasuredDrift(0);
+    settleAttemptsRef.current = 0;
+    alignLiveBinge(liveVix, liveBinge, nowMs, true);
   }, [
+    alignLiveBinge,
     getLiveBingeTime,
     getLiveVixTime,
     onRequestMuteBinge,
-    onSyncBingeLiveSeek,
     resyncVixsrcToBingeIos,
   ]);
 
@@ -668,9 +683,8 @@ export function ExperimentalAudioOverlay({
         if (iosPendingLockRef.current && isAdvancing && seconds !== null) {
           iosPendingLockRef.current = false;
           setIosTargetStart(null);
-          const targetBinge = Math.max(0, seconds - latestOffsetRef.current);
-          onSyncBingeLiveSeek(targetBinge);
-          setMeasuredDrift(0);
+          settleAttemptsRef.current = 0;
+          handleWaitingVixTick(seconds);
           return;
         }
         if (isAdvancing && seconds !== null) {
@@ -709,9 +723,12 @@ export function ExperimentalAudioOverlay({
           phaseRef.current === "settling"
         ) {
           clearReleaseTimer();
-          setPhase("paused");
-          phaseRef.current = "paused";
-          onSyncBingePause();
+          const pausedPhase: SyncPhase = isIosRef.current ? "manual" : "paused";
+          setPhase(pausedPhase);
+          phaseRef.current = pausedPhase;
+          if (!isIosRef.current) {
+            onSyncBingePause();
+          }
         }
         return;
       }
@@ -719,9 +736,12 @@ export function ExperimentalAudioOverlay({
       if (eventName === "ended" || eventName === "complete") {
         vixResumedExplicitlyRef.current = false;
         clearReleaseTimer();
-        setPhase("paused");
-        phaseRef.current = "paused";
-        onSyncBingePause();
+        const endedPhase: SyncPhase = isIosRef.current ? "manual" : "paused";
+        setPhase(endedPhase);
+        phaseRef.current = endedPhase;
+        if (!isIosRef.current) {
+          onSyncBingePause();
+        }
         return;
       }
 
@@ -772,8 +792,8 @@ export function ExperimentalAudioOverlay({
         const hasFreshBinge = snap.isPlaying && snap.telemetryAt > settleStartedAtRef.current + 350;
 
         if (!hasFreshBinge) {
-          // Safety timeout: if BingeAPI doesn't report fresh telemetry within 5s, enter synced
-          if (settleElapsed > 5000) {
+          // Safety timeout: if BingeAPI doesn't report fresh telemetry within 5s (6.5s on iOS), exit settling
+          if (settleElapsed > (isIosRef.current ? 6500 : 5000)) {
             markFullySynced(nowMs);
           }
           return;
@@ -836,7 +856,6 @@ export function ExperimentalAudioOverlay({
     getLiveBingeTime,
     handleWaitingVixTick,
     markFullySynced,
-    onSyncBingeLiveSeek,
     onSyncBingePause,
   ]);
 
@@ -890,7 +909,7 @@ export function ExperimentalAudioOverlay({
     }, 450);
   }, [userSeekTick, reloadVixsrcAndWait]);
 
-  // Instant offset adjustment: aligns BingeAPI via pause-hold or live-seek (ZERO Vixsrc reload!)
+  // Instant offset adjustment: aligns BingeAPI via pause-hold or overshoot + settling (ZERO Vixsrc reload!)
   useEffect(() => {
     if (prevOffsetRef.current === offsetSeconds) return;
     prevOffsetRef.current = offsetSeconds;
@@ -901,16 +920,10 @@ export function ExperimentalAudioOverlay({
       const nowMs = Date.now();
       const liveVix = getLiveVixTime(nowMs);
       if (liveVix === null) return;
-      if (isIosRef.current) {
-        const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
-        onSyncBingeLiveSeek(targetBinge);
-        setMeasuredDrift(0);
-        return;
-      }
       settleAttemptsRef.current = 0;
       alignLiveBinge(liveVix, getLiveBingeTime(nowMs), nowMs, true);
     }, 200);
-  }, [offsetSeconds, alignLiveBinge, getLiveBingeTime, getLiveVixTime, onSyncBingeLiveSeek]);
+  }, [offsetSeconds, alignLiveBinge, getLiveBingeTime, getLiveVixTime]);
 
   useEffect(() => {
     return () => {
