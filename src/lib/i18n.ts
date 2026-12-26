@@ -464,9 +464,8 @@ export const EN = {
   expAudio_badge: "Experimental · Not guaranteed",
   expAudio_iosBadge: "iOS Manual Mode",
   expAudio_iosManualBanner:
-    "On iOS, press Play on BingeAPI and the Vixsrc mini-player. After seeking on BingeAPI, tap 'Sync Vixsrc here' to move audio to that point (then press Play on Vixsrc). Use 'Align video' for fine sync and the top bar button for fullscreen.",
-  expAudio_iosSyncVixsrc: "Sync Vixsrc here",
-  expAudio_iosSyncVideo: "Align video",
+    "On iOS, press Play on BingeAPI and the Vixsrc mini-player, then tap 'Resync'. If you seek forward/back on BingeAPI, 'Resync' moves Vixsrc to that point; if both are already near the same spot, it aligns video to Vixsrc without reloading.",
+  expAudio_iosSyncVixsrc: "Resync",
   expAudio_iosTapVixsrcAt: "Press Play on Vixsrc ({time})",
   expAudio_warning:
     "BingeAPI automatically waits for Vixsrc to finish buffering, then locks to Vixsrc's clock. Offset tweaks and drift corrections seek BingeAPI instantly without reloading Vixsrc.",
@@ -474,7 +473,7 @@ export const EN = {
   expAudio_tapToStartHint:
     "Vixsrc didn't auto-start (autoplay blocked by browser): press Play inside the Vixsrc mini-player below and video will sync automatically.",
   expAudio_lockingSync: "Aligning frame...",
-  expAudio_pausedHint: "Paused — press Play on BingeAPI to resume synced Italian audio.",
+  expAudio_pausedHint: "Paused — press Play on BingeAPI to start synced Italian audio.",
   expAudio_startBingeNow: "Start video now",
   expAudio_fetchError: "Vixsrc embed is not available for this title.",
   expAudio_showMini: "Show mini-player",
@@ -926,9 +925,8 @@ export const IT = {
   expAudio_badge: "Sperimentale · Non garantito",
   expAudio_iosBadge: "Modalità manuale iOS",
   expAudio_iosManualBanner:
-    "Su iOS premi Play su BingeAPI e nel mini-player Vixsrc. Se vai avanti o indietro su BingeAPI, tocca 'Riallinea Vixsrc' per spostare l'audio a quel punto (poi premi Play su Vixsrc). Usa 'Allinea video' per piccoli scarti e il tasto Schermo intero in alto.",
-  expAudio_iosSyncVixsrc: "Riallinea Vixsrc",
-  expAudio_iosSyncVideo: "Allinea video",
+    "Su iOS premi Play su BingeAPI e nel mini-player Vixsrc, poi tocca 'Riallinea'. Se vai avanti/indietro su BingeAPI, 'Riallinea' sposta Vixsrc a quel punto; se i player sono già vicini, riallinea subito il video a Vixsrc senza ricaricarlo.",
+  expAudio_iosSyncVixsrc: "Riallinea",
   expAudio_iosTapVixsrcAt: "Premi Play su Vixsrc ({time})",
   expAudio_warning:
     "BingeAPI mette in pausa automaticamente finché Vixsrc non finisce di caricare, poi si aggancia al secondo esatto di Vixsrc. Offset e correzioni drift spostano BingeAPI all'istante senza ricaricare Vixsrc.",
@@ -937,7 +935,7 @@ export const IT = {
     "Vixsrc non è partito da solo (autoplay bloccato dal browser): premi Play nel mini-player Vixsrc qui sotto e il video si sincronizzerà automaticamente.",
   expAudio_lockingSync: "Allineamento al fotogramma...",
   expAudio_pausedHint:
-    "In pausa — premi Play su BingeAPI per riprendere l'audio italiano sincronizzato.",
+    "In pausa — premi Play su BingeAPI per avviare l'audio italiano sincronizzato.",
   expAudio_startBingeNow: "Avvia video ora",
   expAudio_fetchError: "Embed Vixsrc non disponibile per questo titolo.",
   expAudio_showMini: "Mostra mini-player",

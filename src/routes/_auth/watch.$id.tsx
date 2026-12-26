@@ -305,6 +305,8 @@ function WatchPage() {
   const expLastTimeUpdateAtRef = useRef(0);
   // Suppresses echo back into ExperimentalAudioOverlay when the overlay itself pauses/seeks/plays BingeAPI
   const expCommandSuppressUntilRef = useRef(0);
+  const expPauseSuppressUntilRef = useRef(0);
+  const expPlaySuppressUntilRef = useRef(0);
 
   const expOffsetKey = `exp-audio-offset:${id}:${activeSeason?.number ?? 0}:${activeEpisode?.number ?? 0}`;
 
@@ -374,7 +376,9 @@ function WatchPage() {
 
   const handleExpSyncBingePause = useCallback(() => {
     if (activeProviderRef.current !== "bingeapi") return;
-    expCommandSuppressUntilRef.current = Date.now() + 2000;
+    const until = Date.now() + 1800;
+    expCommandSuppressUntilRef.current = until;
+    expPauseSuppressUntilRef.current = until;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
@@ -387,7 +391,9 @@ function WatchPage() {
 
   const handleExpSyncBingePlay = useCallback(() => {
     if (activeProviderRef.current !== "bingeapi") return;
-    expCommandSuppressUntilRef.current = Date.now() + 2000;
+    const until = Date.now() + 2000;
+    expCommandSuppressUntilRef.current = until;
+    expPlaySuppressUntilRef.current = until;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "play");
@@ -397,7 +403,9 @@ function WatchPage() {
   const handleExpSyncBingeLiveSeek = useCallback((targetSeconds: number) => {
     if (activeProviderRef.current !== "bingeapi") return;
     const safe = Math.max(0, targetSeconds);
-    expCommandSuppressUntilRef.current = Date.now() + 2400;
+    const until = Date.now() + 2400;
+    expCommandSuppressUntilRef.current = until;
+    expPlaySuppressUntilRef.current = until;
     if (bingeReadyRef.current) {
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
       sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", safe);
@@ -885,7 +893,10 @@ function WatchPage() {
           const bigJump = Math.abs(cur - time) > (_isSyncTick ? 4.0 : 2.5);
           if (wasPaused || bigJump) {
             // Keep BingeAPI muted/positioned at `time` and trigger Vixsrc mini-player to start & lock
-            expCommandSuppressUntilRef.current = Date.now() + 2400;
+            const until = Date.now() + 2400;
+            expCommandSuppressUntilRef.current = until;
+            expPauseSuppressUntilRef.current = until;
+            expPlaySuppressUntilRef.current = until;
             sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
             if (time > 0 && Math.abs(cur - time) > 1.5) {
               sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
@@ -986,7 +997,9 @@ function WatchPage() {
           pendingBingeSeekRef.current = null;
         }
         if (expAudioEnabledRef.current && expAudioAutoFollowRef.current) {
-          expCommandSuppressUntilRef.current = Date.now() + 1800;
+          const until = Date.now() + 1800;
+          expCommandSuppressUntilRef.current = until;
+          expPauseSuppressUntilRef.current = until;
           setExpBingeClock((prev) => ({
             time,
             telemetryAt: prev.telemetryAt,
@@ -1024,7 +1037,10 @@ function WatchPage() {
         hlsPlayerRef.current?.seek(time);
       } else if (activeProviderRef.current === "bingeapi" && bingeReadyRef.current) {
         if (expAudioEnabledRef.current && expAudioAutoFollowRef.current) {
-          expCommandSuppressUntilRef.current = Date.now() + 2400;
+          const until = Date.now() + 2400;
+          expCommandSuppressUntilRef.current = until;
+          expPauseSuppressUntilRef.current = until;
+          expPlaySuppressUntilRef.current = until;
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "mute");
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "seek", time);
           sendBingeCommand(iframeRef.current, activeEmbedUrlRef.current, "pause");
@@ -2633,7 +2649,7 @@ function WatchPage() {
               telemetryAt: Date.now(),
               isPlaying: prev.isPlaying,
             }));
-            if (Date.now() >= expCommandSuppressUntilRef.current) {
+            if (Date.now() >= expPlaySuppressUntilRef.current) {
               setExpUserSeekTick((tk) => tk + 1);
             }
           }
@@ -2685,7 +2701,7 @@ function WatchPage() {
             telemetryAt: Date.now(),
             isPlaying: false,
           });
-          if (Date.now() >= expCommandSuppressUntilRef.current) {
+          if (Date.now() >= expPauseSuppressUntilRef.current) {
             setExpUserPauseTick((tk) => tk + 1);
           }
         }
@@ -2714,6 +2730,20 @@ function WatchPage() {
           const wasExpectedAutoplay = startup.expectedAutoplay;
           startup.expectedAutoplay = false;
           if (wasExpectedAutoplay && !wasRoomPaused) {
+            if (expAudioEnabledRef.current) {
+              const playSec =
+                seconds !== null && Number.isFinite(seconds) && seconds >= 0
+                  ? seconds
+                  : (latestSecondsRef.current ?? 0);
+              setExpBingeClock({
+                time: playSec,
+                telemetryAt: Date.now(),
+                isPlaying: true,
+              });
+              if (Date.now() >= expPlaySuppressUntilRef.current) {
+                setExpUserPlayTick((tk) => tk + 1);
+              }
+            }
             // Startup autoplay (or delayed mobile tap after blocked autoplay) in an already-playing room
             return;
           }
@@ -2742,7 +2772,7 @@ function WatchPage() {
             telemetryAt: Date.now(),
             isPlaying: true,
           });
-          if (Date.now() >= expCommandSuppressUntilRef.current) {
+          if (Date.now() >= expPlaySuppressUntilRef.current) {
             setExpUserPlayTick((tk) => tk + 1);
           }
         }
@@ -2814,7 +2844,7 @@ function WatchPage() {
         if (
           expAudioEnabledRef.current &&
           (jumpedBackward || jumpedForward) &&
-          Date.now() >= expCommandSuppressUntilRef.current
+          Date.now() >= expPlaySuppressUntilRef.current
         ) {
           setExpBingeClock({
             time: seconds,
@@ -2887,17 +2917,17 @@ function WatchPage() {
           ) : null}
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
           {enabledProviders.length > 1 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="gap-1.5 text-xs font-medium"
+                  className="h-8 gap-1 px-2.5 text-xs font-medium sm:gap-1.5 sm:px-3"
                   title={t("watch_selectServer")}
                 >
-                  <Server className="size-3.5" />
+                  <Server className="size-3.5 shrink-0" />
                   <span>
                     {t("watch_serverLabel")}: {activeProviderConfig?.label ?? selectedProvider}
                   </span>
@@ -2919,10 +2949,10 @@ function WatchPage() {
               <Button
                 variant="outline"
                 size="sm"
-                className="gap-1.5 text-xs font-medium"
+                className="h-8 gap-1 px-2.5 text-xs font-medium sm:gap-1.5 sm:px-3"
                 title={t("watch_selectAudioLang")}
               >
-                <Languages className="size-3.5" />
+                <Languages className="size-3.5 shrink-0" />
                 <span>
                   {t("watch_audioLabel")}:{" "}
                   {selectedLang === "it"
@@ -2951,13 +2981,13 @@ function WatchPage() {
               size="sm"
               onClick={handleToggleExpAudio}
               title={t("expAudio_toggleTitle")}
-              className={`gap-1.5 text-xs font-medium ${
+              className={`h-8 gap-1 px-2.5 text-xs font-medium sm:gap-1.5 sm:px-3 ${
                 expAudioEnabled
                   ? "border-amber-500/70 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
                   : ""
               }`}
             >
-              <FlaskConical className="size-3.5" />
+              <FlaskConical className="size-3.5 shrink-0" />
               <span>{t("expAudio_toggleBtn")}</span>
             </Button>
           ) : null}
@@ -2966,13 +2996,13 @@ function WatchPage() {
             variant="outline"
             size="sm"
             onClick={() => setPartyDialogOpen(true)}
-            className={`gap-2 text-xs transition-colors ${
+            className={`h-8 gap-1.5 px-2.5 text-xs transition-colors sm:gap-2 sm:px-3 ${
               party.room
                 ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
                 : ""
             }`}
           >
-            <Users className="size-3.5" />
+            <Users className="size-3.5 shrink-0" />
             {party.room ? (
               <span className="flex items-center gap-1.5">
                 <span className="relative flex size-2">
@@ -2992,7 +3022,7 @@ function WatchPage() {
             variant="outline"
             size="sm"
             onClick={toggleFullscreen}
-            className="gap-1.5 text-xs font-medium"
+            className="h-8 gap-1.5 px-2.5 text-xs font-medium sm:px-3"
             title={isFullscreen ? t("watch_exitFullscreenTooltip") : t("watch_fullscreenTooltip")}
           >
             {isFullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
@@ -3437,7 +3467,7 @@ function WatchPage() {
                     value={seekInput}
                     onChange={(ev) => setSeekInput(ev.target.value)}
                     placeholder={t("watch_timePlaceholder")}
-                    className="h-7 w-16 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    className="h-7 w-16 rounded-md border border-border bg-background px-2 font-mono text-base text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none sm:text-xs"
                     aria-label={t("watch_timePlaceholder")}
                   />
                   <Button type="submit" size="sm" variant="secondary" className="h-7 px-2 text-xs">

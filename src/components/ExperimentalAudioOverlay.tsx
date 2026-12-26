@@ -172,7 +172,7 @@ export function ExperimentalAudioOverlay({
   const [offsetDraft, setOffsetDraft] = useState(offsetSeconds.toFixed(1));
   const [vixTime, setVixTime] = useState<number | null>(null);
   const [measuredDrift, setMeasuredDrift] = useState<number | null>(null);
-  const [phase, setPhase] = useState<SyncPhase>(() => (isIos ? "manual" : "waiting"));
+  const [phase, setPhase] = useState<SyncPhase>(() => (isIos ? "manual" : "paused"));
   const [waitingSlow, setWaitingSlow] = useState(false);
   const [iosTargetStart, setIosTargetStart] = useState<number | null>(null);
 
@@ -180,11 +180,12 @@ export function ExperimentalAudioOverlay({
   const isIosRef = useRef(isIos);
   isIosRef.current = isIos;
   const iosPendingLockRef = useRef(false);
+  const iosBingeSeekedRef = useRef(false);
   const bingeClockRef = useRef<BingeClockSnapshot>(bingeClock);
   const latestOffsetRef = useRef(offsetSeconds);
   const latestVixClockRef = useRef<{ time: number; updatedAt: number } | null>(null);
   const autoFollowRef = useRef(isIos ? false : autoFollow);
-  const phaseRef = useRef<SyncPhase>(isIos ? "manual" : "waiting");
+  const phaseRef = useRef<SyncPhase>(isIos ? "manual" : "paused");
   const holdBingeTimeRef = useRef<number>(bingeClock.time);
   const iframeMountedAtRef = useRef(Date.now());
   const expectedStartAtRef = useRef(0);
@@ -243,12 +244,14 @@ export function ExperimentalAudioOverlay({
   const [iframeSrc, setIframeSrc] = useState<string | null>(() => {
     const pausedBinge = Math.max(0, bingeClock.time);
     holdBingeTimeRef.current = pausedBinge;
+    // Stay completely paused on selection until the user presses Play.
+    // On desktop/Android we leave Vixsrc unmounted until Play; on iOS we preload Vixsrc paused
+    // (autoplay=false) so the user sees its Play button ready right away.
+    if (!isIos) {
+      return null;
+    }
     const rawStart = pausedBinge + offsetSeconds;
-    const initialStart = isIos
-      ? Math.max(1, Math.floor(rawStart))
-      : pausedBinge >= 3
-        ? Math.max(1, Math.floor(rawStart) - VIXSRC_PRELOAD_LEAD_SEC)
-        : Math.max(1, Math.floor(rawStart));
+    const initialStart = Math.max(1, Math.floor(rawStart));
     expectedStartAtRef.current = initialStart;
     return buildEmbedUrl(player, {
       tmdbId,
@@ -256,11 +259,13 @@ export function ExperimentalAudioOverlay({
       season,
       episode,
       startAt: initialStart,
-      autoplay: !isIos,
+      autoplay: false,
       lang: "it",
       provider: "vixsrc",
     });
   });
+  const iframeSrcRef = useRef<string | null>(iframeSrc);
+  iframeSrcRef.current = iframeSrc;
 
   const activeVixOriginRef = useRef<string | null>(null);
   useEffect(() => {
@@ -279,15 +284,10 @@ export function ExperimentalAudioOverlay({
     setOffsetDraft(offsetSeconds.toFixed(1));
   }, [offsetSeconds]);
 
-  // Pause BingeAPI right away on mount so it waits hot in memory (except on iOS manual mode,
-  // where WebKit blocks unmuted autoplay and the user presses Play on both players manually).
+  // Always mute & pause BingeAPI on mount so nothing auto-starts until the user presses Play.
   useEffect(() => {
-    if (iframeSrc) {
-      onRequestMuteBinge();
-      if (!isIosRef.current) {
-        onSyncBingePause();
-      }
-    }
+    onRequestMuteBinge();
+    onSyncBingePause();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -519,7 +519,7 @@ export function ExperimentalAudioOverlay({
       season,
       episode,
       startAt: targetStart,
-      autoplay: true,
+      autoplay: false,
       lang: "it",
       provider: "vixsrc",
     });
@@ -541,6 +541,35 @@ export function ExperimentalAudioOverlay({
     onSyncBingePause,
   ]);
 
+  /** Smart single-button iOS resync:
+   * - If the user scrubbed BingeAPI (or Vixsrc isn't playing near BingeAPI's spot, >10s apart),
+   *   reload Vixsrc at BingeAPI's current timestamp so you can skip forward/back from BingeAPI.
+   * - Otherwise (both players are already near the same spot), live-align BingeAPI to Vixsrc
+   *   instantly without reloading Vixsrc. */
+  const handleIosSmartResync = useCallback(() => {
+    const nowMs = Date.now();
+    const liveVix = getLiveVixTime(nowMs);
+    const liveBinge = Math.max(0, getLiveBingeTime(nowMs));
+    const expectedBinge = liveVix !== null ? Math.max(0, liveVix - latestOffsetRef.current) : null;
+    const farApart = expectedBinge === null || Math.abs(liveBinge - expectedBinge) > 10;
+
+    if (iosBingeSeekedRef.current || farApart) {
+      iosBingeSeekedRef.current = false;
+      resyncVixsrcToBingeIos();
+      return;
+    }
+
+    onRequestMuteBinge();
+    onSyncBingeLiveSeek(expectedBinge);
+    setMeasuredDrift(0);
+  }, [
+    getLiveBingeTime,
+    getLiveVixTime,
+    onRequestMuteBinge,
+    onSyncBingeLiveSeek,
+    resyncVixsrcToBingeIos,
+  ]);
+
   // Reset mini-iframe cleanly if title/episode changes while overlay stays open
   const prevMediaKeyRef = useRef(`${tmdbId}:${type}:${season ?? 0}:${episode ?? 0}`);
   useEffect(() => {
@@ -552,6 +581,7 @@ export function ExperimentalAudioOverlay({
       prevVixTimeRef.current = null;
       latestVixClockRef.current = null;
       iosPendingLockRef.current = false;
+      iosBingeSeekedRef.current = false;
       setIosTargetStart(null);
       setVixTime(null);
       setMeasuredDrift(null);
@@ -830,7 +860,9 @@ export function ExperimentalAudioOverlay({
   useEffect(() => {
     if (prevUserPlayTickRef.current === userPlayTick) return;
     prevUserPlayTickRef.current = userPlayTick;
-    if (!autoFollowRef.current) return;
+    if (isIosRef.current) return;
+    const isInitialStandby = phaseRef.current === "paused" && iframeSrcRef.current === null;
+    if (!autoFollowRef.current && !isInitialStandby) return;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       debounceTimerRef.current = null;
@@ -838,10 +870,14 @@ export function ExperimentalAudioOverlay({
     }, 250);
   }, [userPlayTick, reloadVixsrcAndWait]);
 
-  // User genuinely scrubbed/seeked BingeAPI -> reload Vixsrc 2s before new position & hold for exact lock
+  // User genuinely scrubbed/seeked BingeAPI
   useEffect(() => {
     if (prevUserSeekTickRef.current === userSeekTick) return;
     prevUserSeekTickRef.current = userSeekTick;
+    if (isIosRef.current) {
+      iosBingeSeekedRef.current = true;
+      return;
+    }
     if (!autoFollowRef.current) return;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
@@ -903,12 +939,12 @@ export function ExperimentalAudioOverlay({
   const effectiveMiniVisible = isIos ? true : miniVisible;
 
   return (
-    <div className="min-w-0 space-y-3 overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-xs sm:p-3.5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <div className="min-w-0 space-y-2.5 overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-xs sm:space-y-3 sm:p-3.5">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <FlaskConical className="mt-0.5 size-4 shrink-0 text-amber-400" />
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-foreground">{t("expAudio_title")}</span>
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-400">
                 {isIos ? t("expAudio_iosBadge") : t("expAudio_badge")}
@@ -940,20 +976,20 @@ export function ExperimentalAudioOverlay({
                 </span>
               ) : null}
             </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-[11px] leading-snug text-muted-foreground sm:leading-relaxed">
               {isIos ? t("expAudio_iosManualBanner") : t("expAudio_warning")}
             </p>
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
           {!isIos && (phase === "waiting" || phase === "holding") ? (
             <Button
               type="button"
               size="sm"
               variant="default"
               onClick={() => releaseBingeToSettle(true)}
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-8 gap-1 px-2.5 text-xs sm:h-7 sm:px-2"
             >
               <Play className="size-3 fill-current" />
               {t("expAudio_startBingeNow")}
@@ -965,44 +1001,23 @@ export function ExperimentalAudioOverlay({
               size="sm"
               variant="outline"
               onClick={() => setMiniVisible((prev) => !prev)}
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-8 gap-1 px-2.5 text-xs sm:h-7 sm:px-2"
             >
               {miniVisible ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
               {miniVisible ? t("expAudio_hideMini") : t("expAudio_showMini")}
             </Button>
           ) : null}
           {isIos ? (
-            <>
-              <Button
-                type="button"
-                size="sm"
-                variant="default"
-                onClick={resyncVixsrcToBingeIos}
-                className="h-7 gap-1 px-2 text-xs"
-              >
-                <RefreshCw className="size-3" />
-                {t("expAudio_iosSyncVixsrc")}
-              </Button>
-              {vixTime !== null ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    onRequestMuteBinge();
-                    const liveVix = getLiveVixTime(Date.now());
-                    if (liveVix !== null) {
-                      const targetBinge = Math.max(0, liveVix - latestOffsetRef.current);
-                      onSyncBingeLiveSeek(targetBinge);
-                      setMeasuredDrift(0);
-                    }
-                  }}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  {t("expAudio_iosSyncVideo")}
-                </Button>
-              ) : null}
-            </>
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              onClick={handleIosSmartResync}
+              className="h-8 gap-1 px-2.5 text-xs sm:h-7 sm:px-2"
+            >
+              <RefreshCw className="size-3" />
+              {t("expAudio_iosSyncVixsrc")}
+            </Button>
           ) : (
             <Button
               type="button"
@@ -1021,7 +1036,7 @@ export function ExperimentalAudioOverlay({
                   reloadVixsrcAndWait(true);
                 }
               }}
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-8 gap-1 px-2.5 text-xs sm:h-7 sm:px-2"
             >
               <RefreshCw className="size-3" />
               {t("expAudio_syncNow")}
@@ -1032,7 +1047,7 @@ export function ExperimentalAudioOverlay({
             size="sm"
             variant="ghost"
             onClick={onDisable}
-            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            className="h-8 gap-1 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:px-2"
           >
             <X className="size-3.5" />
             {t("expAudio_disable")}
@@ -1062,12 +1077,12 @@ export function ExperimentalAudioOverlay({
         <div
           className={
             effectiveMiniVisible
-              ? "flex flex-col gap-3 border-t border-border/60 pt-3 sm:flex-row sm:items-start"
+              ? "flex flex-col items-start gap-2.5 border-t border-border/60 pt-2.5 sm:flex-row sm:gap-3 sm:pt-3"
               : "pointer-events-none fixed left-0 top-0 size-px overflow-hidden opacity-0"
           }
           aria-hidden={!effectiveMiniVisible}
         >
-          <div className="aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-border bg-black sm:w-64">
+          <div className="aspect-video w-48 max-w-full shrink-0 overflow-hidden rounded-lg border border-border bg-black sm:w-60">
             <iframe
               key={iframeKey}
               ref={vixIframeRef}
@@ -1080,15 +1095,17 @@ export function ExperimentalAudioOverlay({
           </div>
 
           {effectiveMiniVisible ? (
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="min-w-0 text-[11px] leading-snug text-muted-foreground sm:leading-relaxed">
               {t("expAudio_miniHint")}
             </p>
           ) : null}
         </div>
       )}
 
-      <div className="grid gap-3 border-t border-border/60 pt-3 md:grid-cols-3">
-        <div className={`min-w-0 space-y-1.5 ${isIos ? "md:col-span-3" : "md:col-span-2"}`}>
+      <div className="grid gap-3 border-t border-border/60 pt-2.5 sm:pt-3 md:grid-cols-3">
+        <div
+          className={`min-w-0 space-y-2 sm:space-y-1.5 ${isIos ? "md:col-span-3" : "md:col-span-2"}`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">{t("expAudio_offsetLabel")}</span>
             <div className="flex flex-wrap items-center gap-1">
@@ -1097,7 +1114,7 @@ export function ExperimentalAudioOverlay({
                 size="sm"
                 variant="outline"
                 onClick={() => nudgeOffset(-1)}
-                className="h-6 px-1.5 text-[11px]"
+                className="h-7 px-2 text-xs sm:h-6 sm:px-1.5 sm:text-[11px]"
               >
                 -1s
               </Button>
@@ -1106,12 +1123,13 @@ export function ExperimentalAudioOverlay({
                 size="sm"
                 variant="outline"
                 onClick={() => nudgeOffset(-0.2)}
-                className="h-6 px-1.5 text-[11px]"
+                className="h-7 px-2 text-xs sm:h-6 sm:px-1.5 sm:text-[11px]"
               >
                 -0.2s
               </Button>
               <Input
                 type="text"
+                inputMode="decimal"
                 value={offsetDraft}
                 onChange={(ev) => setOffsetDraft(ev.target.value)}
                 onBlur={commitOffsetInput}
@@ -1119,14 +1137,14 @@ export function ExperimentalAudioOverlay({
                   if (ev.key === "Enter") commitOffsetInput();
                 }}
                 aria-label={t("expAudio_offsetLabel")}
-                className="h-6 w-16 px-1.5 text-center font-mono text-[11px]"
+                className="h-7 w-16 px-1.5 text-center font-mono text-base sm:h-6 sm:text-[11px]"
               />
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 onClick={() => nudgeOffset(0.2)}
-                className="h-6 px-1.5 text-[11px]"
+                className="h-7 px-2 text-xs sm:h-6 sm:px-1.5 sm:text-[11px]"
               >
                 +0.2s
               </Button>
@@ -1135,7 +1153,7 @@ export function ExperimentalAudioOverlay({
                 size="sm"
                 variant="outline"
                 onClick={() => nudgeOffset(1)}
-                className="h-6 px-1.5 text-[11px]"
+                className="h-7 px-2 text-xs sm:h-6 sm:px-1.5 sm:text-[11px]"
               >
                 +1s
               </Button>
@@ -1144,7 +1162,7 @@ export function ExperimentalAudioOverlay({
                 size="sm"
                 variant="ghost"
                 onClick={() => onOffsetChange(DEFAULT_EXP_AUDIO_OFFSET)}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                className="h-7 px-2 text-xs text-muted-foreground sm:h-6 sm:px-1.5 sm:text-[11px]"
                 title={t("expAudio_resetOffset")}
               >
                 <RotateCcw className="size-3" />
