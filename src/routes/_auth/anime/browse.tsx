@@ -9,7 +9,12 @@ import { AnimeCard } from "@/components/AnimeCard";
 import { ScrollableRow } from "@/components/ScrollableRow";
 import { Button } from "@/components/ui/button";
 import { getAnimeRecent, getAnimeTop } from "@/lib/anime.functions";
-import type { AnimeFormat, AnimeRange } from "@/lib/anime/types";
+import {
+  type AnimeFormat,
+  type AnimeRange,
+  formatAnimeFormat,
+  formatAnimeGenre,
+} from "@/lib/anime/types";
 import { useTranslation } from "@/lib/i18n-hook";
 
 const browseSearchSchema = z.object({
@@ -228,7 +233,7 @@ function AnimeBrowsePage() {
                       : "border-border/70 bg-background/40 text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {fmt === "ALL" ? t("anime_formatAll") : fmt}
+                  {fmt === "ALL" ? t("anime_formatAll") : formatAnimeFormat(fmt, locale)}
                 </button>
               ))}
             </div>
@@ -257,7 +262,7 @@ function AnimeBrowsePage() {
                     : "border-border/70 bg-background/40 text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {g}
+                {formatAnimeGenre(g, locale)}
               </button>
             ))}
           </ScrollableRow>

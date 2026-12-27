@@ -3,7 +3,7 @@ import type { TitleSummary } from "@/lib/streaming/types";
 export type AnimeRange = "today" | "week" | "month" | "all";
 export type AnimeFormat = "ALL" | "TV" | "MOVIE" | "OVA" | "ONA" | "SPECIAL";
 export type AnimeAudioLang = "sub" | "dub";
-export type AnimeItaProviderId = "animeunity" | "animeworld";
+export type AnimeItaProviderId = "animeworld";
 export type AnimeProviderId = "anipm" | AnimeItaProviderId;
 export type AnimePlaybackType = "hls" | "mp4" | "embed";
 
@@ -35,6 +35,10 @@ export interface AnimeSummary {
   banner: string | null;
   embed: string | null;
   views: number | null;
+  italianTitle?: string | null | undefined;
+  releaseDate?: string | null | undefined;
+  itaAvailable?: { sub: boolean; dub: boolean } | null | undefined;
+  metadataSource?: "animeworld" | "tmdb" | null | undefined;
 }
 
 export interface AnimeEpisodeAvailability {
@@ -165,7 +169,7 @@ export type AnimeItaStreamResult =
     };
 
 export function isItaAnimeProvider(provider: AnimeProviderId): provider is AnimeItaProviderId {
-  return provider === "animeunity" || provider === "animeworld";
+  return provider === "animeworld";
 }
 
 export function getEnabledAnimeProviders(config: AnimeConfig): AnimeProviderConfig[] {
@@ -189,14 +193,14 @@ export function getEnabledAnimeProviders(config: AnimeConfig): AnimeProviderConf
 
 /**
  * Default anime playback provider by UI locale:
- * - Italian (`it`) -> AnimeUnity -> AnimeWorld -> ani.pm
+ * - Italian (`it`) -> AnimeWorld -> ani.pm
  * - English (`en` / other) -> ani.pm -> first enabled provider
  */
 export function getDefaultAnimeProvider(config: AnimeConfig, locale: string): AnimeProviderId {
   const enabled = getEnabledAnimeProviders(config);
   const preferenceOrder: AnimeProviderId[] = locale.trim().toLowerCase().startsWith("it")
-    ? ["animeunity", "animeworld", "anipm"]
-    : ["anipm", "animeunity", "animeworld"];
+    ? ["animeworld", "anipm"]
+    : ["anipm", "animeworld"];
   for (const id of preferenceOrder) {
     if (enabled.some((p) => p.id === id)) return id;
   }
@@ -274,4 +278,117 @@ export function buildAnimeEmbedUrl(opts: AnimeEmbedOptions): string | null {
     url.searchParams.set("subtitles", opts.subtitles);
   }
   return url.toString();
+}
+
+const ANIME_GENRE_IT: Record<string, string> = {
+  action: "Azione",
+  adventure: "Avventura",
+  comedy: "Commedia",
+  demons: "Demoni",
+  drama: "Drammatico",
+  ecchi: "Ecchi",
+  fantasy: "Fantasy",
+  game: "Gioco",
+  harem: "Harem",
+  historical: "Storico",
+  horror: "Horror",
+  isekai: "Isekai",
+  josei: "Josei",
+  kids: "Bambini",
+  magic: "Magia",
+  "mahou shoujo": "Magia",
+  "martial arts": "Arti Marziali",
+  mecha: "Mecha",
+  military: "Militare",
+  music: "Musica",
+  mystery: "Mistero",
+  parody: "Parodia",
+  police: "Poliziesco",
+  psychological: "Psicologico",
+  romance: "Sentimentale",
+  samurai: "Samurai",
+  school: "Scolastico",
+  "sci-fi": "Fantascienza",
+  seinen: "Seinen",
+  shoujo: "Shoujo",
+  shounen: "Shounen",
+  "slice of life": "Slice of Life",
+  space: "Spazio",
+  sports: "Sport",
+  "super power": "Superpoteri",
+  supernatural: "Sovrannaturale",
+  thriller: "Thriller",
+  vampire: "Vampiri",
+};
+
+const ANIME_SEASON_IT: Record<string, string> = {
+  winter: "Inverno",
+  spring: "Primavera",
+  summer: "Estate",
+  fall: "Autunno",
+  autumn: "Autunno",
+};
+
+const ANIME_SEASON_EN: Record<string, string> = {
+  winter: "Winter",
+  spring: "Spring",
+  summer: "Summer",
+  fall: "Fall",
+  autumn: "Fall",
+};
+
+/** Localize a canonical ani.pm genre name for UI display (keep canonical value for filter URLs). */
+export function formatAnimeGenre(genre: string, locale: "it" | "en"): string {
+  const cleaned = genre.trim();
+  if (!cleaned || locale !== "it") return cleaned;
+  return ANIME_GENRE_IT[cleaned.toLowerCase()] ?? cleaned;
+}
+
+/** Localize an anime format code (e.g. MOVIE -> Film in Italian). */
+export function formatAnimeFormat(format: string, locale: "it" | "en"): string {
+  const upper = format.trim().toUpperCase();
+  if (!upper) return "TV";
+  if (upper === "MOVIE") return locale === "it" ? "Film" : "Movie";
+  if (upper === "SPECIAL") return locale === "it" ? "Speciale" : "Special";
+  return upper;
+}
+
+/** Localize season + year (e.g. "fall", 2023 -> "Autunno 2023"). */
+export function formatAnimeSeason(
+  season: string | null | undefined,
+  year: number,
+  locale: "it" | "en",
+): string {
+  const key = (season ?? "").trim().toLowerCase();
+  const seasonLabel = key
+    ? ((locale === "it" ? ANIME_SEASON_IT[key] : ANIME_SEASON_EN[key]) ?? season?.trim() ?? "")
+    : "";
+  return [seasonLabel, year > 0 ? String(year) : ""].filter(Boolean).join(" ");
+}
+
+/** Localize ani.pm / AniList / MAL airing status strings. */
+export function formatAnimeStatus(status: string, locale: "it" | "en"): string {
+  const norm = status.trim().toUpperCase().replace(/\s+/g, "_");
+  if (!norm) return "—";
+  if (
+    norm === "RELEASING" ||
+    norm === "CURRENTLY_AIRING" ||
+    norm === "AIRING" ||
+    norm === "ONGOING"
+  ) {
+    return locale === "it" ? "In corso" : "Airing";
+  }
+  if (norm === "FINISHED" || norm === "FINISHED_AIRING" || norm === "COMPLETED") {
+    return locale === "it" ? "Concluso" : "Completed";
+  }
+  if (norm === "NOT_YET_RELEASED" || norm === "NOT_YET_AIRED" || norm === "UPCOMING") {
+    return locale === "it" ? "In arrivo" : "Upcoming";
+  }
+  if (norm === "HIATUS") {
+    return locale === "it" ? "In pausa" : "Hiatus";
+  }
+  if (norm === "CANCELLED" || norm === "CANCELED") {
+    return locale === "it" ? "Cancellato" : "Cancelled";
+  }
+  return status;
 }

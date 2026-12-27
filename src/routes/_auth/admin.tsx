@@ -135,15 +135,25 @@ function AdminPage() {
       const result = await checkDomainRedirect();
       if (result.checked) {
         await queryClient.invalidateQueries({ queryKey: domainSettingsQuery.queryKey });
+        await queryClient.invalidateQueries({ queryKey: ["player-config"] });
+        await queryClient.invalidateQueries({ queryKey: ["anime-config"] });
         if (result.redirected) {
-          const newDomain =
-            result.vixsrc?.currentDomain ??
-            result.currentDomain ??
-            result.currentVixsrcDomain ??
-            "";
+          const updated = result.updatedDomains ?? [];
+          let text: string;
+          if (updated.length > 0) {
+            const summary = updated.map((u) => `${u.label} → ${u.currentDomain}`).join(", ");
+            text = t("admin_domainsRedirectDetectedSummary").replace("{summary}", summary);
+          } else {
+            const vixDomain =
+              result.vixsrc?.currentDomain ??
+              result.currentVixsrcDomain ??
+              result.currentDomain ??
+              "";
+            text = t("admin_domainsRedirectDetectedVixsrc").replace("{domain}", vixDomain);
+          }
           setRedirectMessage({
             type: "success",
-            text: t("admin_domainsRedirectDetectedVixsrc").replace("{domain}", newDomain),
+            text,
           });
         } else {
           setRedirectMessage({
@@ -177,12 +187,10 @@ function AdminPage() {
     const vixsrcDomain = (form.elements.namedItem("vixsrcDomain") as HTMLInputElement).value;
     const bingeapiDomain = (form.elements.namedItem("bingeapiDomain") as HTMLInputElement).value;
     const anipmDomain = (form.elements.namedItem("anipmDomain") as HTMLInputElement).value;
-    const animeunityDomain = (form.elements.namedItem("animeunityDomain") as HTMLInputElement)
-      .value;
     const animeworldDomain = (form.elements.namedItem("animeworldDomain") as HTMLInputElement)
       .value;
     const result = await updateDomainSettings({
-      data: { vixsrcDomain, bingeapiDomain, anipmDomain, animeunityDomain, animeworldDomain },
+      data: { vixsrcDomain, bingeapiDomain, anipmDomain, animeworldDomain },
     });
     if (!result.ok) {
       setError(result.message ?? t("misc_error"));
@@ -406,19 +414,6 @@ function AdminPage() {
               className="font-mono max-w-md"
             />
             <p className="text-xs text-muted-foreground">{t("admin_anipmDomainHint")}</p>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="admin-animeunityDomain">{t("admin_animeunityDomain")}</Label>
-            <Input
-              key={`animeunity-${(domainSettings as DomainSettings).animeunityDomain ?? ""}`}
-              id="admin-animeunityDomain"
-              name="animeunityDomain"
-              defaultValue={(domainSettings as DomainSettings).animeunityDomain ?? ""}
-              placeholder="animeunity.cv"
-              className="font-mono max-w-md"
-            />
-            <p className="text-xs text-muted-foreground">{t("admin_animeunityDomainHint")}</p>
           </div>
 
           <div className="space-y-2">

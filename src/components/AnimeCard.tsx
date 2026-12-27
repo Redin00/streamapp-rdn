@@ -1,7 +1,8 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { Star } from "lucide-react";
 
-import type { AnimeSummary } from "@/lib/anime/types";
+import { type AnimeSummary, formatAnimeFormat, formatAnimeGenre } from "@/lib/anime/types";
+import { useTranslation } from "@/lib/i18n-hook";
 import { getBackTargetFromLocation } from "@/lib/navigation";
 
 export function AnimeCard({
@@ -14,7 +15,9 @@ export function AnimeCard({
   backTo?: string | undefined;
 }) {
   const location = useLocation();
+  const { locale } = useTranslation();
   const from = backTo ?? getBackTargetFromLocation(location);
+  const displayTitle = locale === "it" && anime.italianTitle ? anime.italianTitle : anime.title;
 
   return (
     <Link
@@ -45,7 +48,7 @@ export function AnimeCard({
             </span>
           ) : null}
           <span className="rounded-md border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-foreground/90 backdrop-blur">
-            {anime.format || "TV"}
+            {formatAnimeFormat(anime.format || "TV", locale)}
           </span>
         </div>
 
@@ -72,13 +75,16 @@ export function AnimeCard({
 
       <div className="space-y-1 p-3">
         <h3 className="truncate text-sm font-semibold text-card-foreground transition-colors group-hover:text-primary">
-          {anime.title}
+          {displayTitle}
         </h3>
         {anime.nativeTitle ? (
           <p className="truncate text-[11px] text-muted-foreground/80">{anime.nativeTitle}</p>
         ) : null}
         <p className="truncate text-xs text-muted-foreground">
-          {[anime.year > 0 ? anime.year : null, ...anime.genres.slice(0, 2)]
+          {[
+            anime.year > 0 ? anime.year : null,
+            ...anime.genres.slice(0, 2).map((g) => formatAnimeGenre(g, locale)),
+          ]
             .filter(Boolean)
             .join(" · ")}
         </p>

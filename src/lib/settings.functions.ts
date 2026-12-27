@@ -7,7 +7,6 @@ export type DomainSettings = {
   vixsrcDomain: string;
   bingeapiDomain: string;
   anipmDomain?: string;
-  animeunityDomain?: string;
   animeworldDomain?: string;
 };
 
@@ -71,7 +70,6 @@ export const updateDomainSettings = createServerFn({ method: "POST" })
         vixsrcDomain: domain,
         bingeapiDomain: optionalDomain.optional(),
         anipmDomain: optionalDomain.optional(),
-        animeunityDomain: optionalDomain.optional(),
         animeworldDomain: optionalDomain.optional(),
       })
       .parse(data),
@@ -96,15 +94,32 @@ export type DomainCheckDetail = {
   error?: string;
 };
 
+export type UpdatedDomainSummary = {
+  id: string;
+  label: string;
+  previousDomain: string;
+  currentDomain: string;
+};
+
 export type CheckRedirectResult = {
   checked: boolean;
   redirected: boolean;
+  updatedDomains?: UpdatedDomainSummary[];
   previousDomain?: string;
   currentDomain?: string;
   previousVixsrcDomain?: string;
   currentVixsrcDomain?: string;
+  previousBingeapiDomain?: string;
+  currentBingeapiDomain?: string;
+  previousAnipmDomain?: string;
+  currentAnipmDomain?: string;
+  previousAnimeworldDomain?: string;
+  currentAnimeworldDomain?: string;
   sc?: DomainCheckDetail;
   vixsrc?: DomainCheckDetail;
+  bingeapi?: DomainCheckDetail & { disabled?: boolean };
+  anipm?: DomainCheckDetail & { disabled?: boolean };
+  animeworld?: DomainCheckDetail & { disabled?: boolean };
   error?: string;
 };
 

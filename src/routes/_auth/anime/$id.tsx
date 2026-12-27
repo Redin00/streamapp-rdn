@@ -26,7 +26,14 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { getAnimeSeries } from "@/lib/anime.functions";
-import { animeToTitleSummary, parseAnimeId } from "@/lib/anime/types";
+import {
+  animeToTitleSummary,
+  formatAnimeFormat,
+  formatAnimeGenre,
+  formatAnimeSeason,
+  formatAnimeStatus,
+  parseAnimeId,
+} from "@/lib/anime/types";
 import {
   customListsQuery,
   libraryQuery,
@@ -56,10 +63,10 @@ const detailSearchSchema = z.object({
 
 const CHUNK_SIZE = 50;
 
-const animeSeriesQuery = (anilistId: number) =>
+const animeSeriesQuery = (anilistId: number, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["anime-series", anilistId],
-    queryFn: () => getAnimeSeries({ data: { id: anilistId } }),
+    queryKey: ["anime-series", anilistId, lang],
+    queryFn: () => getAnimeSeries({ data: { id: anilistId, lang } }),
     staleTime: 5 * 60_000,
   });
 
@@ -71,8 +78,9 @@ export const Route = createFileRoute("/_auth/anime/$id")({
   loader: async ({ context, params }) => {
     const anilistId = parseAnimeId(params.id);
     if (!anilistId) return;
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     await Promise.all([
-      context.queryClient.ensureQueryData(animeSeriesQuery(anilistId)),
+      context.queryClient.ensureQueryData(animeSeriesQuery(anilistId, lang)),
       context.queryClient.ensureQueryData(scopedLibraryQuery("anime")),
       context.queryClient.ensureQueryData(scopedHistoryQuery("anime")),
       context.queryClient.ensureQueryData(watchedQuery),
@@ -87,7 +95,7 @@ function AnimeDetailPage() {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const anilistId = parseAnimeId(id);
 
@@ -109,6 +117,7 @@ function AnimeDetailPage() {
       from={sanitizeBackTarget(search.from)}
       onNavigateBack={(target) => void navigate({ to: target })}
       queryClient={queryClient}
+      locale={locale}
       t={t}
     />
   );
@@ -119,15 +128,17 @@ function AnimeDetailContent({
   from,
   onNavigateBack,
   queryClient,
+  locale,
   t,
 }: {
   anilistId: number;
   from: string | undefined;
   onNavigateBack: (target: string) => void;
   queryClient: ReturnType<typeof useQueryClient>;
+  locale: "it" | "en";
   t: ReturnType<typeof useTranslation>["t"];
 }) {
-  const { data: anime } = useSuspenseQuery(animeSeriesQuery(anilistId));
+  const { data: anime } = useSuspenseQuery(animeSeriesQuery(anilistId, locale));
   const { data: library } = useSuspenseQuery(scopedLibraryQuery("anime"));
   const { data: history } = useSuspenseQuery(scopedHistoryQuery("anime"));
   const { data: watchedList } = useSuspenseQuery(watchedQuery);
@@ -228,13 +239,14 @@ function AnimeDetailContent({
     firstEpisode && !firstEpisode.available.sub && firstEpisode.available.dub ? "dub" : "sub";
   const detailPath = `/anime/${anime.anilistId}`;
 
-  const statusLabel = (() => {
-    const upper = anime.status.toUpperCase();
-    if (upper === "RELEASING") return t("anime_statusReleasing");
-    if (upper === "FINISHED") return t("anime_statusFinished");
-    if (upper === "NOT_YET_RELEASED") return t("anime_statusNotYet");
-    return anime.status || "—";
-  })();
+  const statusLabel = formatAnimeStatus(anime.status, locale);
+  const seasonLabel = formatAnimeSeason(anime.season, anime.year, locale);
+  const formatLabel = formatAnimeFormat(anime.format, locale);
+  const displayTitle = locale === "it" && anime.italianTitle ? anime.italianTitle : anime.title;
+  const secondaryTitle =
+    locale === "it" && anime.italianTitle
+      ? [anime.title, anime.nativeTitle].filter(Boolean).join(" · ")
+      : anime.nativeTitle;
 
   async function toggleLibrary() {
     setLibraryBusy(true);
@@ -383,14 +395,14 @@ function AnimeDetailContent({
                 {t("anime_badge")}
               </span>
               <span className="rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent">
-                {anime.format}
+                {formatLabel}
               </span>
               <span className="rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs text-muted-foreground">
                 {statusLabel}
               </span>
-              {anime.year > 0 ? (
+              {seasonLabel ? (
                 <span className="rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs text-muted-foreground">
-                  {[anime.season, anime.year].filter(Boolean).join(" ")}
+                  {seasonLabel}
                 </span>
               ) : null}
               {anime.score > 0 ? (
@@ -403,12 +415,10 @@ function AnimeDetailContent({
 
             <div className="space-y-1">
               <h1 className="font-display text-2xl font-bold tracking-tight text-foreground sm:text-4xl">
-                {anime.title}
+                {displayTitle}
               </h1>
-              {anime.nativeTitle ? (
-                <p className="text-sm font-medium text-primary/85 sm:text-base">
-                  {anime.nativeTitle}
-                </p>
+              {secondaryTitle ? (
+                <p className="text-sm font-medium text-primary/85 sm:text-base">{secondaryTitle}</p>
               ) : null}
             </div>
 
@@ -419,6 +429,20 @@ function AnimeDetailContent({
                   dub: anime.episodes.dub,
                 })}
               </span>
+              {locale === "it" && anime.itaAvailable ? (
+                <>
+                  {anime.itaAvailable.sub ? (
+                    <span className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-400">
+                      {t("anime_playerSubIta")}
+                    </span>
+                  ) : null}
+                  {anime.itaAvailable.dub ? (
+                    <span className="rounded-md border border-primary/40 bg-primary/15 px-2 py-0.5 font-semibold text-primary">
+                      {t("anime_playerDubIta")}
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
               {anime.durationMinutes > 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-md bg-secondary/70 px-2 py-0.5 text-muted-foreground">
                   <Clock className="size-3" />
@@ -441,7 +465,7 @@ function AnimeDetailContent({
                     search={{ genre }}
                     className="rounded-full border border-border/80 bg-background/50 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
                   >
-                    {genre}
+                    {formatAnimeGenre(genre, locale)}
                   </Link>
                 ))}
               </div>
@@ -537,18 +561,35 @@ function AnimeDetailContent({
                 ) : (
                   <Tv className="size-3.5 text-accent" />
                 )}
-                {anime.format}
+                {formatLabel}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2">
               <dt className="text-muted-foreground">{t("anime_status")}</dt>
               <dd className="font-medium text-foreground">{statusLabel}</dd>
             </div>
-            {anime.year > 0 ? (
+            {seasonLabel ? (
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">{t("anime_season")}</dt>
+                <dd className="font-medium text-foreground">{seasonLabel}</dd>
+              </div>
+            ) : null}
+            {anime.releaseDate ? (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{t("anime_releaseDate")}</dt>
+                <dd className="font-medium text-foreground">{anime.releaseDate}</dd>
+              </div>
+            ) : null}
+            {locale === "it" && anime.itaAvailable ? (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{t("anime_itaAvailability")}</dt>
                 <dd className="font-medium text-foreground">
-                  {[anime.season, anime.year].filter(Boolean).join(" ")}
+                  {[
+                    anime.itaAvailable.sub ? t("anime_playerSubIta") : null,
+                    anime.itaAvailable.dub ? t("anime_playerDubIta") : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "—"}
                 </dd>
               </div>
             ) : null}

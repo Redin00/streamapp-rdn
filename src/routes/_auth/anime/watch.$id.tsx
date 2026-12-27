@@ -58,7 +58,7 @@ import type { TitleSummary } from "@/lib/streaming/types";
 const watchSearchSchema = z.object({
   ep: z.coerce.number().int().min(1).max(10000).optional().catch(1),
   lang: z.enum(["sub", "dub"]).optional().catch("sub"),
-  provider: z.enum(["anipm", "animeunity", "animeworld"]).optional().catch(undefined),
+  provider: z.enum(["anipm", "animeworld"]).optional().catch(undefined),
   from: z.string().optional().catch(undefined),
 });
 
@@ -71,10 +71,10 @@ const animeConfigQuery = queryOptions({
   staleTime: 60_000,
 });
 
-const animeSeriesWatchQuery = (anilistId: number) =>
+const animeSeriesWatchQuery = (anilistId: number, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["anime-series", anilistId],
-    queryFn: () => getAnimeSeries({ data: { id: anilistId } }),
+    queryKey: ["anime-series", anilistId, lang],
+    queryFn: () => getAnimeSeries({ data: { id: anilistId, lang } }),
     staleTime: 5 * 60_000,
   });
 
@@ -116,9 +116,10 @@ export const Route = createFileRoute("/_auth/anime/watch/$id")({
   loader: async ({ context, params }) => {
     const anilistId = parseAnimeId(params.id);
     if (!anilistId) return;
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     await Promise.all([
       context.queryClient.ensureQueryData(animeConfigQuery),
-      context.queryClient.ensureQueryData(animeSeriesWatchQuery(anilistId)),
+      context.queryClient.ensureQueryData(animeSeriesWatchQuery(anilistId, lang)),
       context.queryClient.ensureQueryData(scopedHistoryQuery("anime")),
       context.queryClient.ensureQueryData(watchedQuery),
     ]);
@@ -174,7 +175,7 @@ function AnimeWatchPlayer({
   const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
 
   const { data: config } = useSuspenseQuery(animeConfigQuery);
-  const { data: anime } = useSuspenseQuery(animeSeriesWatchQuery(anilistId));
+  const { data: anime } = useSuspenseQuery(animeSeriesWatchQuery(anilistId, locale));
   const { data: watchedList } = useSuspenseQuery(watchedQuery);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -203,11 +204,7 @@ function AnimeWatchPlayer({
   const isItaProvider = isItaAnimeProvider(activeProvider);
   const activeProviderLabel =
     enabledProviders.find((p) => p.id === activeProvider)?.label ??
-    (activeProvider === "animeunity"
-      ? "AnimeUnity"
-      : activeProvider === "animeworld"
-        ? "AnimeWorld"
-        : "ani.pm");
+    (activeProvider === "animeworld" ? "AnimeWorld" : "ani.pm");
 
   const slug = anime?.slug ?? `anime-${anilistId}`;
   const episodes = useMemo(() => anime?.episodeList ?? [], [anime?.episodeList]);
@@ -826,7 +823,7 @@ function AnimeWatchPlayer({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="truncate font-display text-lg font-bold text-foreground sm:text-xl">
-                {anime.title}
+                {locale === "it" && anime.italianTitle ? anime.italianTitle : anime.title}
               </h1>
               <span className="shrink-0 rounded-md bg-primary/20 px-2 py-0.5 text-xs font-bold text-primary ring-1 ring-primary/40">
                 {t("anime_epShort", { ep: activeEpNumber })}

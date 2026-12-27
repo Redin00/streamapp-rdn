@@ -17,19 +17,26 @@ import os
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Path as FastAPIPath, Query
 
 from anime_ita import (
+    BLOCKED_HOST_PATTERNS,
     AnimeItaError,
     clear_anime_ita_cache,
     get_ita_providers_config,
+    localize_anime_payload,
     resolve_ita_stream,
 )
-from db import get_setting
-from security import is_safe_public_hostname, limit_requests
+from db import get_setting, set_setting
+from security import (
+    is_safe_public_hostname,
+    limit_requests,
+    validate_safe_external_url,
+    verify_hostname_not_private_ip,
+)
 
 log = logging.getLogger("streaming-dashboard")
 
@@ -76,10 +83,33 @@ _cache_lock = threading.Lock()
 _cache: Dict[str, Tuple[float, Any]] = {}
 _MAX_CACHE_ENTRIES = 512
 
+_anipm_redirect_lock = threading.Lock()
+_last_anipm_redirect_check: float = 0.0
+_ANIPM_REDIRECT_COOLDOWN = 60.0
+
+_on_connect_check_hook: Optional[Callable[[], None]] = None
+
+
+def set_on_connect_check_hook(hook: Optional[Callable[[], None]]) -> None:
+    global _on_connect_check_hook
+    _on_connect_check_hook = hook
+
+
+def _notify_connect() -> None:
+    hook = _on_connect_check_hook
+    if hook is not None:
+        try:
+            hook()
+        except Exception:
+            pass
+
 
 def clear_anime_cache() -> None:
+    global _last_anipm_redirect_check
     with _cache_lock:
         _cache.clear()
+    with _anipm_redirect_lock:
+        _last_anipm_redirect_check = 0.0
     clear_anime_ita_cache()
 
 
@@ -128,6 +158,139 @@ def _safe_https_url(raw: Any) -> str:
     return ""
 
 
+def _is_valid_anipm_redirect(target_host: str, res: requests.Response) -> bool:
+    host = target_host.strip().lower()
+    if not is_safe_public_hostname(host, extra_blocked=BLOCKED_HOST_PATTERNS):
+        return False
+    if res.status_code != 200:
+        return False
+    try:
+        payload = res.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("data"), list)
+
+
+def check_anipm_redirect(
+    target_domain: Optional[str] = None,
+    force: bool = False,
+    *,
+    http_get: Optional[Callable[..., requests.Response]] = None,
+) -> Dict[str, Any]:
+    """Check if the configured ani.pm Partner API domain redirects to a new valid public domain."""
+    global _last_anipm_redirect_check
+    current = (
+        target_domain.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+        if target_domain is not None
+        else get_anipm_domain()
+    )
+    if not current:
+        return {
+            "checked": False,
+            "redirected": False,
+            "disabled": True,
+            "previousDomain": "",
+            "currentDomain": "",
+        }
+
+    now_t = time.time()
+    with _anipm_redirect_lock:
+        if not force and target_domain is None and (now_t - _last_anipm_redirect_check < _ANIPM_REDIRECT_COOLDOWN):
+            return {
+                "checked": False,
+                "redirected": False,
+                "previousDomain": current,
+                "currentDomain": current,
+                "cooldown": True,
+            }
+        _last_anipm_redirect_check = now_t
+
+    if not is_safe_public_hostname(current, extra_blocked=BLOCKED_HOST_PATTERNS) or not verify_hostname_not_private_ip(current):
+        return {
+            "checked": False,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": current,
+            "error": "Current ani.pm domain is unsafe or resolves to a private IP",
+        }
+
+    getter = http_get or requests.get
+    headers = {"user-agent": _USER_AGENT, "accept": "application/json"}
+    res: Optional[requests.Response] = None
+    last_err: Optional[Exception] = None
+    max_hops = 5
+
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{current}/api/partner/v1/top?limit=1"
+        try:
+            for _ in range(max_hops):
+                res = getter(url, headers=headers, timeout=10, allow_redirects=False)
+                if res.status_code in (301, 302, 303, 307, 308) and res.headers.get("location"):
+                    next_url = urljoin(url, res.headers["location"])
+                    parsed_next = urlparse(next_url)
+                    hop_host = (parsed_next.hostname or "").strip().lower()
+                    if (
+                        parsed_next.scheme.lower() not in ("http", "https")
+                        or not is_safe_public_hostname(hop_host, extra_blocked=BLOCKED_HOST_PATTERNS)
+                        or not verify_hostname_not_private_ip(hop_host)
+                    ):
+                        return {
+                            "checked": True,
+                            "redirected": False,
+                            "previousDomain": current,
+                            "currentDomain": current,
+                            "error": f"Redirected to untrusted or blocked host: {hop_host or next_url}",
+                        }
+                    url = next_url
+                    continue
+                break
+            break
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as exc:
+            last_err = exc
+            res = None
+            continue
+        except requests.RequestException as exc:
+            last_err = exc
+            res = None
+            break
+
+    if res is None:
+        return {
+            "checked": False,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": current,
+            "error": str(last_err),
+        }
+
+    final_host = (urlparse(res.url).hostname or "").strip().lower()
+    if final_host and final_host != current:
+        if _is_valid_anipm_redirect(final_host, res) and verify_hostname_not_private_ip(final_host):
+            log.info("ani.pm redirect detected: %s -> %s", current, final_host)
+            set_setting("anipm_domain", final_host)
+            clear_anime_cache()
+            return {
+                "checked": True,
+                "redirected": True,
+                "previousDomain": current,
+                "currentDomain": final_host,
+            }
+        return {
+            "checked": True,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": current,
+            "error": f"Redirected to untrusted or invalid ani.pm host: {final_host}",
+        }
+
+    return {
+        "checked": True,
+        "redirected": False,
+        "previousDomain": current,
+        "currentDomain": current,
+    }
+
+
 def _anipm_get(path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     domain = get_anipm_domain()
     if not domain:
@@ -136,8 +299,26 @@ def _anipm_get(path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
     try:
         res = _session.get(url, params=params, timeout=10)
     except requests.RequestException as exc:
-        log.warning("ani.pm upstream request failed (%s): %s", path, exc)
-        raise HTTPException(status_code=502, detail="Anime API unavailable")
+        check = check_anipm_redirect(force=False)
+        new_domain = str(check.get("currentDomain") or "").strip().lower()
+        if check.get("redirected") and new_domain and new_domain != domain:
+            retry_url = f"https://{new_domain}/api/partner/v1{path}"
+            try:
+                res = _session.get(retry_url, params=params, timeout=10)
+                domain = new_domain
+            except requests.RequestException as retry_exc:
+                log.warning("ani.pm upstream retry failed (%s): %s", path, retry_exc)
+                raise HTTPException(status_code=502, detail="Anime API unavailable")
+        else:
+            log.warning("ani.pm upstream request failed (%s): %s", path, exc)
+            raise HTTPException(status_code=502, detail="Anime API unavailable")
+
+    if res.url:
+        try:
+            validate_safe_external_url(res.url, extra_blocked=BLOCKED_HOST_PATTERNS, check_dns=False)
+        except ValueError:
+            raise HTTPException(status_code=502, detail="Anime API redirected to unsafe host")
+
     if res.status_code == 404:
         raise HTTPException(status_code=404, detail="Anime not found")
     if res.status_code >= 400:
@@ -149,6 +330,19 @@ def _anipm_get(path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, 
         raise HTTPException(status_code=502, detail="Invalid JSON from Anime API")
     if not isinstance(data, dict):
         raise HTTPException(status_code=502, detail="Unexpected payload from Anime API")
+
+    final_host = (urlparse(res.url).hostname or "").strip().lower() if res.url else ""
+    if (
+        final_host
+        and final_host != domain
+        and is_safe_public_hostname(final_host, extra_blocked=BLOCKED_HOST_PATTERNS)
+        and verify_hostname_not_private_ip(final_host)
+        and "data" in data
+    ):
+        log.info("ani.pm inline redirect detected: %s -> %s", domain, final_host)
+        set_setting("anipm_domain", final_host)
+        clear_anime_cache()
+
     return data
 
 
@@ -281,6 +475,7 @@ def _normalize_episode(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.get("/config")
 def anime_config() -> Dict[str, Any]:
+    _notify_connect()
     domain = get_anipm_domain()
     providers: List[Dict[str, Any]] = [
         {
@@ -306,7 +501,9 @@ def anime_top(
     genre: Optional[str] = Query(None, max_length=60),
     format: Optional[str] = Query(None, pattern="^(|ALL|TV|MOVIE|OVA|ONA|SPECIAL)$"),
     limit: int = Query(30, ge=1, le=100),
+    lang: str = Query("en", pattern="^(it|en)$"),
 ) -> Dict[str, Any]:
+    _notify_connect()
     domain = get_anipm_domain()
     genre_clean = (genre or "").strip()
     if genre_clean.lower() == "all":
@@ -338,7 +535,16 @@ def anime_top(
             "formats": ANIME_FORMATS,
         }
 
-    return _cached(cache_key, fetch, ttl=600)
+    result = _cached(cache_key, fetch, ttl=600)
+    if lang != "it" or not result.get("items"):
+        return result
+
+    # Enrich Hero item (index 0) live so Spotlight synopsis is Italian; use cache-only for the rest
+    localized_items = [
+        localize_anime_payload(item, "it", allow_fetch=(idx == 0))
+        for idx, item in enumerate(result["items"])
+    ]
+    return {**result, "items": localized_items}
 
 
 @router.get("/recent", dependencies=[Depends(limit_requests("anime_browse", 90, 60.0))])
@@ -389,6 +595,7 @@ def anime_search(
     q: str = Query(..., min_length=2, max_length=120),
     page: int = Query(1, ge=1, le=20),
     limit: int = Query(24, ge=1, le=50),
+    lang: str = Query("en", pattern="^(it|en)$"),
 ) -> Dict[str, Any]:
     cleaned = q.strip()
     if len(cleaned) < 2:
@@ -411,12 +618,19 @@ def anime_search(
             "hasMore": bool(payload.get("hasMore")),
         }
 
-    return _cached(cache_key, fetch, ttl=300)
+    result = _cached(cache_key, fetch, ttl=300)
+    if lang != "it" or not result.get("items"):
+        return result
+    return {
+        **result,
+        "items": [localize_anime_payload(item, "it", allow_fetch=False) for item in result["items"]],
+    }
 
 
 @router.get("/series/{anilist_id}", dependencies=[Depends(limit_requests("anime_browse", 90, 60.0))])
 def anime_series(
     anilist_id: int = FastAPIPath(..., ge=1, le=2_000_000_000),
+    lang: str = Query("en", pattern="^(it|en)$"),
 ) -> Dict[str, Any]:
     domain = get_anipm_domain()
     cache_key = f"series:{domain}:{anilist_id}"
@@ -464,7 +678,16 @@ def anime_series(
         detail["recommendations"] = recommendations
         return detail
 
-    return _cached(cache_key, fetch, ttl=900)
+    detail = _cached(cache_key, fetch, ttl=900)
+    if lang != "it":
+        return detail
+
+    localized = localize_anime_payload(detail, "it", allow_fetch=True)
+    recs = localized.get("recommendations") or []
+    localized["recommendations"] = [
+        localize_anime_payload(rec, "it", allow_fetch=False) for rec in recs
+    ]
+    return localized
 
 
 @router.get(
@@ -474,10 +697,10 @@ def anime_series(
 def anime_ita_stream(
     anilist_id: int = FastAPIPath(..., ge=1, le=2_000_000_000),
     episode: int = FastAPIPath(..., ge=1, le=10000),
-    provider: str = Query("animeunity", pattern="^(animeunity|animeworld)$"),
+    provider: str = Query("animeworld", pattern="^(animeworld)$"),
     lang: str = Query("sub", pattern="^(sub|dub)$"),
 ) -> Dict[str, Any]:
-    detail = anime_series(anilist_id)
+    detail = anime_series(anilist_id, lang="en")
     try:
         return resolve_ita_stream(provider, detail, episode, lang)
     except AnimeItaError as exc:

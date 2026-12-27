@@ -283,10 +283,11 @@ export const EN = {
     "Redirects detected: catalogue domain updated to {scDomain}, playback domain to {vixsrcDomain}.",
   admin_domainsRedirectDetectedSc: "Redirect detected: catalogue domain updated to {domain}.",
   admin_domainsRedirectDetectedVixsrc: "Redirect detected: playback domain updated to {domain}.",
+  admin_domainsRedirectDetectedSummary: "Redirect detected — updated: {summary}.",
   admin_domainsNoRedirect: "No redirects detected: current domains are active.",
   admin_domainsRedirectError: "Unable to verify redirects: {error}.",
   admin_domainsAutoRedirectNote:
-    "Catalogue and playback domains are automatically checked and updated if redirected by upstream providers.",
+    "All playback domains (Vixsrc, BingeAPI, ani.pm, AnimeWorld) are checked automatically periodically and when connecting, and updated if redirected.",
   admin_bingeapiDomain: "BingeAPI domain (optional)",
   admin_bingeapiDomainHint: "Leave empty to disable. Default: bingeapi.st.",
   watch_serverLabel: "Server",
@@ -514,12 +515,9 @@ export const EN = {
   admin_anipmDomain: "Anime API & player domain (ani.pm)",
   admin_anipmDomainHint:
     "Official ani.pm domain used for the separate Anime catalogue and player. Defaults to ani.pm.",
-  admin_animeunityDomain: "AnimeUnity Domain (ITA SUB/DUB)",
-  admin_animeunityDomainHint:
-    "Optional Italian anime playback provider (HLS / VixCloud). Leave empty to disable. Defaults to animeunity.cv.",
   admin_animeworldDomain: "AnimeWorld Domain (ITA SUB/DUB)",
   admin_animeworldDomainHint:
-    "Optional Italian anime playback provider (direct MP4 / embed). Leave empty to disable. Defaults to www.animeworld.ac.",
+    "Optional Italian anime playback provider (direct MP4). Leave empty to disable. Defaults to www.animeworld.ac.",
   anime_navHome: "Anime Home",
   anime_navBrowse: "Explore",
   anime_navSchedule: "Schedule",
@@ -583,6 +581,8 @@ export const EN = {
   anime_status: "Status",
   anime_format: "Format",
   anime_season: "Season",
+  anime_releaseDate: "Release date",
+  anime_itaAvailability: "Italian (AnimeWorld)",
   anime_studios: "Studios",
   anime_duration: "Duration",
   anime_durationMin: "{min} min / ep",
@@ -612,7 +612,7 @@ export const EN = {
   anime_playerRetry: "Retry",
   anime_playerUseEmbed: "Switch to embed",
   anime_playerItaTip:
-    "Italian providers stream directly with automatic resume and episode tracking. If an episode is missing or unavailable, switch seamlessly between AnimeUnity, AnimeWorld, and ani.pm.",
+    "AnimeWorld streams direct video with automatic resume and episode tracking. If an episode or dub is missing, switch seamlessly to ani.pm.",
   anime_playerPrevEp: "Prev EP",
   anime_playerNextEp: "Next EP",
   anime_playerFullscreen: "Fullscreen",
@@ -866,10 +866,11 @@ export const IT = {
     "Reindirizzamento rilevato: dominio catalogo aggiornato a {domain}.",
   admin_domainsRedirectDetectedVixsrc:
     "Reindirizzamento rilevato: dominio riproduzione aggiornato a {domain}.",
+  admin_domainsRedirectDetectedSummary: "Reindirizzamento rilevato — aggiornati: {summary}.",
   admin_domainsNoRedirect: "Nessun reindirizzamento rilevato: i domini attuali sono attivi.",
   admin_domainsRedirectError: "Impossibile verificare i reindirizzamenti: {error}.",
   admin_domainsAutoRedirectNote:
-    "I domini del catalogo e di riproduzione vengono controllati e aggiornati automaticamente se reindirizzati dai provider.",
+    "Tutti i domini di riproduzione (Vixsrc, BingeAPI, ani.pm, AnimeWorld) vengono controllati automaticamente a intervalli regolari e alla connessione, aggiornandosi se reindirizzati.",
   admin_bingeapiDomain: "Dominio BingeAPI (opzionale)",
   admin_bingeapiDomainHint: "Lascia vuoto per disabilitarlo. Predefinito: bingeapi.st.",
   watch_serverLabel: "Server",
@@ -1098,12 +1099,9 @@ export const IT = {
   admin_anipmDomain: "Dominio API e player Anime (ani.pm)",
   admin_anipmDomainHint:
     "Dominio ufficiale ani.pm usato per il catalogo e il player della sezione Anime. Predefinito: ani.pm.",
-  admin_animeunityDomain: "Dominio AnimeUnity (SUB/DUB ITA)",
-  admin_animeunityDomainHint:
-    "Provider opzionale per anime in italiano (HLS / VixCloud). Lascia vuoto per disabilitarlo. Predefinito: animeunity.cv.",
   admin_animeworldDomain: "Dominio AnimeWorld (SUB/DUB ITA)",
   admin_animeworldDomainHint:
-    "Provider opzionale per anime in italiano (MP4 diretto / embed). Lascia vuoto per disabilitarlo. Predefinito: www.animeworld.ac.",
+    "Provider opzionale per anime in italiano (MP4 diretto). Lascia vuoto per disabilitarlo. Predefinito: www.animeworld.ac.",
   anime_navHome: "Home Anime",
   anime_navBrowse: "Esplora",
   anime_navSchedule: "Calendario",
@@ -1167,6 +1165,8 @@ export const IT = {
   anime_status: "Stato",
   anime_format: "Formato",
   anime_season: "Stagione",
+  anime_releaseDate: "Data di uscita",
+  anime_itaAvailability: "Italiano (AnimeWorld)",
   anime_studios: "Studi",
   anime_duration: "Durata",
   anime_durationMin: "{min} min / ep",
@@ -1197,7 +1197,7 @@ export const IT = {
   anime_playerRetry: "Riprova",
   anime_playerUseEmbed: "Usa player embed",
   anime_playerItaTip:
-    "I provider italiani riproducono lo stream diretto con riprendi visione e tracciamento automatico. Se un episodio manca o ha problemi, puoi passare al volo tra AnimeUnity, AnimeWorld e ani.pm.",
+    "AnimeWorld riproduce lo stream diretto con riprendi visione e tracciamento automatico. Se un episodio o il doppiaggio mancano, puoi passare al volo ad ani.pm.",
   anime_playerPrevEp: "EP prec.",
   anime_playerNextEp: "EP succ.",
   anime_playerFullscreen: "Schermo intero",

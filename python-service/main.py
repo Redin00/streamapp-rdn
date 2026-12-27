@@ -61,11 +61,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from anime import DEFAULT_ANIPM_DOMAIN, clear_anime_cache, get_anipm_domain, router as anime_router
+from anime import (
+    DEFAULT_ANIPM_DOMAIN,
+    check_anipm_redirect,
+    clear_anime_cache,
+    get_anipm_domain,
+    router as anime_router,
+    set_on_connect_check_hook,
+)
 from anime_ita import (
-    DEFAULT_ANIMEUNITY_DOMAIN,
     DEFAULT_ANIMEWORLD_DOMAIN,
-    get_animeunity_domain,
+    check_animeworld_redirect,
     get_animeworld_domain,
 )
 from auth import bootstrap_admin, current_account, require_admin
@@ -140,7 +146,18 @@ vixsrc_session = requests.Session()
 vixsrc_session.headers.update(DEFAULT_BROWSER_HEADERS)
 
 _last_vixsrc_redirect_check: float = 0.0
+_last_bingeapi_redirect_check: float = 0.0
 _REDIRECT_CHECK_COOLDOWN: float = 60.0  # seconds
+
+_on_connect_check_lock = threading.Lock()
+_last_connect_domain_check: float = 0.0
+_connect_domain_check_running: bool = False
+_ON_CONNECT_DOMAIN_CHECK_INTERVAL: float = float(
+    os.environ.get("SC_ON_CONNECT_DOMAIN_CHECK_SEC", "900")
+)  # 15 minutes
+_PERIODIC_DOMAIN_CHECK_INTERVAL: float = float(
+    os.environ.get("SC_DOMAIN_CHECK_INTERVAL_SEC", "7200")
+)  # 2 hours
 
 # Where uploaded profile pictures are stored
 _PROFILE_PICTURES_DIR = Path(
@@ -367,11 +384,12 @@ def configure_domains(
     sc_domain: Optional[str] = None,
     bingeapi_domain: Optional[str] = None,
 ) -> None:
-    global VIXSRC_DOMAIN, BINGEAPI_DOMAIN, _last_vixsrc_redirect_check
+    global VIXSRC_DOMAIN, BINGEAPI_DOMAIN, _last_vixsrc_redirect_check, _last_bingeapi_redirect_check
     domain_changed = vixsrc_domain != VIXSRC_DOMAIN
     VIXSRC_DOMAIN = vixsrc_domain
     if bingeapi_domain is not None:
         BINGEAPI_DOMAIN = bingeapi_domain
+        _last_bingeapi_redirect_check = 0.0
     _last_vixsrc_redirect_check = 0.0
     if domain_changed:
         _cache.clear()
@@ -521,29 +539,288 @@ def check_vixsrc_redirect(target_domain: Optional[str] = None, force: bool = Fal
     }
 
 
+def _is_valid_bingeapi_redirect(target_host: str, status_code: int, page_content: str = "") -> bool:
+    host = target_host.strip().lower()
+    if status_code != 200:
+        return False
+    if not is_safe_public_hostname(host, extra_blocked=BLOCKED_HOST_PATTERNS):
+        return False
+    content_lower = page_content.lower()
+    if "bingeapi" in content_lower or "bingeapi_player" in content_lower:
+        return True
+    return "binge" in host and ("<video" in content_lower or "hls" in content_lower or "player" in content_lower)
+
+
+def _discover_bingeapi_embed_host_from_landing(
+    getter: Any, headers: Dict[str, str], current: str
+) -> Optional[str]:
+    """If the current BingeAPI embed domain fails, inspect https://bingeapi.com/ for the active embed host."""
+    try:
+        res = getter("https://bingeapi.com/", headers=headers, timeout=8, allow_redirects=True)
+        if res.status_code != 200:
+            return None
+        candidates = list(
+            dict.fromkeys(
+                re.findall(r"https://([a-z0-9.-]+)/embed/(?:movie|tv)", res.text, flags=re.IGNORECASE)
+            )
+        )
+    except Exception:
+        return None
+
+    for cand in candidates[:3]:
+        host = cand.strip().lower()
+        if not host or host == current:
+            continue
+        if not is_safe_public_hostname(host, extra_blocked=BLOCKED_HOST_PATTERNS):
+            continue
+        if not verify_hostname_not_private_ip(host):
+            continue
+        try:
+            probe = getter(
+                f"https://{host}/embed/movie/550",
+                headers=headers,
+                timeout=8,
+                allow_redirects=False,
+            )
+            if _is_valid_bingeapi_redirect(host, probe.status_code, probe.text[:4000]):
+                return host
+        except Exception:
+            continue
+    return None
+
+
+def check_bingeapi_redirect(target_domain: Optional[str] = None, force: bool = False) -> Dict[str, Any]:
+    """Check if the configured BingeAPI embed host redirects to (or moved to) a new valid embed domain."""
+    global _last_bingeapi_redirect_check
+    raw_current = (
+        target_domain
+        if target_domain is not None
+        else get_setting("bingeapi_domain", BINGEAPI_DOMAIN)
+    )
+    current = raw_current.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+    if not current:
+        return {
+            "checked": False,
+            "redirected": False,
+            "disabled": True,
+            "previousDomain": "",
+            "currentDomain": "",
+        }
+
+    now_t = time.time()
+    if not force and target_domain is None and (now_t - _last_bingeapi_redirect_check < _REDIRECT_CHECK_COOLDOWN):
+        return {
+            "checked": False,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": current,
+            "cooldown": True,
+        }
+    _last_bingeapi_redirect_check = now_t
+
+    if not is_safe_public_hostname(current, extra_blocked=BLOCKED_HOST_PATTERNS) or not verify_hostname_not_private_ip(current):
+        return {
+            "checked": False,
+            "redirected": False,
+            "previousDomain": current,
+            "currentDomain": current,
+            "error": "Current BingeAPI domain is unsafe or resolves to a private IP",
+        }
+
+    headers = {**DEFAULT_BROWSER_HEADERS}
+    res = None
+    last_err: Optional[Exception] = None
+    max_hops = 5
+
+    # Probe the actual embed endpoint (NOT `/`, which redirects to the marketing site bingeapi.com)
+    for scheme in ("https", "http"):
+        url = f"{scheme}://{current}/embed/movie/550"
+        try:
+            for _ in range(max_hops):
+                res = requests.get(url, headers=headers, timeout=10, allow_redirects=False)
+                if res.status_code in (301, 302, 303, 307, 308) and res.headers.get("location"):
+                    next_url = urljoin(url, res.headers["location"])
+                    parsed_next = urlparse(next_url)
+                    hop_host = (parsed_next.hostname or "").strip().lower()
+                    if (
+                        parsed_next.scheme.lower() not in ("http", "https")
+                        or not is_safe_public_hostname(hop_host, extra_blocked=BLOCKED_HOST_PATTERNS)
+                        or not verify_hostname_not_private_ip(hop_host)
+                    ):
+                        return {
+                            "checked": True,
+                            "redirected": False,
+                            "previousDomain": current,
+                            "currentDomain": current,
+                            "error": f"Redirected to untrusted or blocked host: {hop_host or next_url}",
+                        }
+                    url = next_url
+                    continue
+                break
+            break
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError) as exc:
+            last_err = exc
+            res = None
+            continue
+        except requests.RequestException as exc:
+            last_err = exc
+            res = None
+            break
+
+    if res is not None:
+        final_host = (urlparse(res.url).hostname or "").strip().lower()
+        content_sample = res.text[:4000] if hasattr(res, "text") else ""
+        if final_host and final_host != current:
+            if _is_valid_bingeapi_redirect(final_host, res.status_code, content_sample) and verify_hostname_not_private_ip(final_host):
+                log.info("BingeAPI redirect detected: %s -> %s", current, final_host)
+                set_setting("bingeapi_domain", final_host)
+                configure_domains(VIXSRC_DOMAIN, bingeapi_domain=final_host)
+                return {
+                    "checked": True,
+                    "redirected": True,
+                    "previousDomain": current,
+                    "currentDomain": final_host,
+                }
+            return {
+                "checked": True,
+                "redirected": False,
+                "previousDomain": current,
+                "currentDomain": current,
+                "error": f"Redirected to untrusted or non-embed host: {final_host}",
+            }
+        if res.status_code == 200:
+            return {
+                "checked": True,
+                "redirected": False,
+                "previousDomain": current,
+                "currentDomain": current,
+            }
+
+    discovered = _discover_bingeapi_embed_host_from_landing(requests.get, headers, current)
+    if discovered:
+        log.info("BingeAPI new embed host discovered via bingeapi.com: %s -> %s", current, discovered)
+        set_setting("bingeapi_domain", discovered)
+        configure_domains(VIXSRC_DOMAIN, bingeapi_domain=discovered)
+        return {
+            "checked": True,
+            "redirected": True,
+            "previousDomain": current,
+            "currentDomain": discovered,
+        }
+
+    return {
+        "checked": res is not None,
+        "redirected": False,
+        "previousDomain": current,
+        "currentDomain": current,
+        **({"error": str(last_err)} if last_err else {}),
+    }
+
+
 def check_all_domains_redirect(force: bool = False) -> Dict[str, Any]:
     vix_res = check_vixsrc_redirect(force=force)
+    binge_res = check_bingeapi_redirect(force=force)
+    anipm_res = check_anipm_redirect(force=force, http_get=requests.get)
+    aw_res = check_animeworld_redirect(force=force, http_get=requests.get)
+
+    entries = [
+        ("vixsrc", "Vixsrc", vix_res),
+        ("bingeapi", "BingeAPI", binge_res),
+        ("anipm", "ani.pm", anipm_res),
+        ("animeworld", "AnimeWorld", aw_res),
+    ]
+    checked = any(bool(r.get("checked")) for _, _, r in entries)
+    updated_domains = [
+        {
+            "id": pid,
+            "label": label,
+            "previousDomain": str(r.get("previousDomain") or ""),
+            "currentDomain": str(r.get("currentDomain") or ""),
+        }
+        for pid, label, r in entries
+        if r.get("redirected") and r.get("currentDomain")
+    ]
+    redirected = len(updated_domains) > 0
+    err = None
+    if not checked:
+        for _, _, r in entries:
+            if not r.get("disabled") and r.get("error"):
+                err = r.get("error")
+                break
+
     return {
-        "checked": vix_res.get("checked", False),
-        "redirected": vix_res.get("redirected", False),
+        "checked": checked,
+        "redirected": redirected,
+        "updatedDomains": updated_domains,
         "vixsrc": vix_res,
-        "error": vix_res.get("error"),
+        "bingeapi": binge_res,
+        "anipm": anipm_res,
+        "animeworld": aw_res,
+        "error": err,
         "currentDomain": vix_res.get("currentDomain", VIXSRC_DOMAIN),
         "previousDomain": vix_res.get("previousDomain", VIXSRC_DOMAIN),
         "currentVixsrcDomain": vix_res.get("currentDomain", VIXSRC_DOMAIN),
         "previousVixsrcDomain": vix_res.get("previousDomain", VIXSRC_DOMAIN),
+        "currentBingeapiDomain": binge_res.get("currentDomain", BINGEAPI_DOMAIN),
+        "previousBingeapiDomain": binge_res.get("previousDomain", BINGEAPI_DOMAIN),
+        "currentAnipmDomain": anipm_res.get("currentDomain", get_anipm_domain()),
+        "previousAnipmDomain": anipm_res.get("previousDomain", get_anipm_domain()),
+        "currentAnimeworldDomain": aw_res.get("currentDomain", get_animeworld_domain()),
+        "previousAnimeworldDomain": aw_res.get("previousDomain", get_animeworld_domain()),
     }
 
 
+def trigger_background_domain_check_if_stale(*, force_enable: bool = False) -> bool:
+    """Kick off a non-blocking check of all playback domains when a user connects (throttled)."""
+    global _last_connect_domain_check, _connect_domain_check_running
+    if not force_enable and os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    now_t = time.monotonic()
+    with _on_connect_check_lock:
+        if _connect_domain_check_running:
+            return False
+        if (
+            _last_connect_domain_check > 0.0
+            and (now_t - _last_connect_domain_check) < _ON_CONNECT_DOMAIN_CHECK_INTERVAL
+        ):
+            return False
+        _connect_domain_check_running = True
+        _last_connect_domain_check = now_t
+
+    def _run() -> None:
+        global _connect_domain_check_running
+        try:
+            res = check_all_domains_redirect(force=False)
+            if res.get("redirected"):
+                log.info(
+                    "On-connect domain check updated: %s",
+                    ", ".join(
+                        f"{d['label']} -> {d['currentDomain']}"
+                        for d in res.get("updatedDomains", [])
+                    ),
+                )
+        except Exception as exc:
+            log.debug("On-connect domain check failed: %s", exc)
+        finally:
+            with _on_connect_check_lock:
+                _connect_domain_check_running = False
+
+    threading.Thread(target=_run, daemon=True, name="on-connect-domain-check").start()
+    return True
+
+
+set_on_connect_check_hook(trigger_background_domain_check_if_stale)
+
+
 async def periodic_domain_check() -> None:
-    await asyncio.sleep(60)
+    await asyncio.sleep(30)
     while True:
         try:
             await asyncio.to_thread(check_all_domains_redirect, force=True)
             await asyncio.to_thread(sync_vixsrc_catalogue)
         except Exception as exc:
             log.warning("Periodic check error: %s", exc)
-        await asyncio.sleep(21600)  # every 6 hours
+        await asyncio.sleep(max(300.0, _PERIODIC_DOMAIN_CHECK_INTERVAL))
 
 
 @asynccontextmanager
@@ -1157,7 +1434,6 @@ class DomainSettings(BaseModel):
     vixsrcDomain: str = Field(min_length=1, max_length=253)
     bingeapiDomain: Optional[str] = Field(default=None, max_length=253)
     anipmDomain: Optional[str] = Field(default=None, max_length=253)
-    animeunityDomain: Optional[str] = Field(default=None, max_length=253)
     animeworldDomain: Optional[str] = Field(default=None, max_length=253)
     scDomain: Optional[str] = Field(default=None, max_length=253)
 
@@ -1166,7 +1442,7 @@ class DomainSettings(BaseModel):
     def validate_domain(cls, value: str) -> str:
         return _validate_public_domain(value, allow_empty=False)
 
-    @field_validator("bingeapiDomain", "anipmDomain", "animeunityDomain", "animeworldDomain")
+    @field_validator("bingeapiDomain", "anipmDomain", "animeworldDomain")
     @classmethod
     def validate_optional_domain(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -1181,10 +1457,6 @@ def get_domain_settings(_: Dict[str, Any] = Depends(require_admin)):
         "bingeapiDomain": get_setting("bingeapi_domain", BINGEAPI_DOMAIN),
         "anipmDomain": get_setting(
             "anipm_domain", os.environ.get("SC_ANIPM_DOMAIN", DEFAULT_ANIPM_DOMAIN)
-        ),
-        "animeunityDomain": get_setting(
-            "animeunity_domain",
-            os.environ.get("SC_ANIMEUNITY_DOMAIN", DEFAULT_ANIMEUNITY_DOMAIN),
         ),
         "animeworldDomain": get_setting(
             "animeworld_domain",
@@ -1204,9 +1476,6 @@ def update_domain_settings(
     if body.anipmDomain is not None:
         set_setting("anipm_domain", body.anipmDomain)
         anime_changed = True
-    if body.animeunityDomain is not None:
-        set_setting("animeunity_domain", body.animeunityDomain)
-        anime_changed = True
     if body.animeworldDomain is not None:
         set_setting("animeworld_domain", body.animeworldDomain)
         anime_changed = True
@@ -1220,7 +1489,6 @@ def update_domain_settings(
         "vixsrcDomain": VIXSRC_DOMAIN,
         "bingeapiDomain": BINGEAPI_DOMAIN,
         "anipmDomain": get_anipm_domain(),
-        "animeunityDomain": get_animeunity_domain(),
         "animeworldDomain": get_animeworld_domain(),
     }
 
@@ -1233,6 +1501,7 @@ def check_domain_redirect_endpoint(_: Dict[str, Any] = Depends(require_admin)):
 @app.get("/player")
 def player():
     """Playback embed hosts, so the dashboard can build iframe URLs client-side."""
+    trigger_background_domain_check_if_stale()
     _, vixsrc_domain = current_domains()
     bingeapi_domain = get_setting("bingeapi_domain", BINGEAPI_DOMAIN).strip()
     return {
@@ -1312,6 +1581,7 @@ def search(
 @app.get("/trending")
 def trending(lang: str = Query("it", pattern="^(it|en)$")):
     """Trending movies and TV series."""
+    trigger_background_domain_check_if_stale()
     tmdb_lang = _tmdb_language(lang)
 
     def get_trending():

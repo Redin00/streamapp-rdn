@@ -21,17 +21,18 @@ import { useMemo, useState } from "react";
 import { AnimeCard } from "@/components/AnimeCard";
 import { Button } from "@/components/ui/button";
 import { getAnimeRecent, getAnimeSchedule, getAnimeTop } from "@/lib/anime.functions";
-import { isAnimeSlug, parseAnimeId } from "@/lib/anime/types";
+import { formatAnimeFormat, formatAnimeGenre, isAnimeSlug, parseAnimeId } from "@/lib/anime/types";
 import { historyQuery, profileStatsQuery, scopedHistoryQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
 import { formatWatchPosition, removeWatchMarker } from "@/lib/library.functions";
 
-const animeTopWeekQuery = queryOptions({
-  queryKey: ["anime-top", "week", "ALL", ""],
-  queryFn: () => getAnimeTop({ data: { range: "week", format: "ALL", limit: 15 } }),
-  staleTime: 5 * 60_000,
-});
+const animeTopWeekQuery = (lang: "it" | "en") =>
+  queryOptions({
+    queryKey: ["anime-top", "week", "ALL", "", lang],
+    queryFn: () => getAnimeTop({ data: { range: "week", format: "ALL", limit: 15, lang } }),
+    staleTime: 5 * 60_000,
+  });
 
 const animeTopTodayQuery = queryOptions({
   queryKey: ["anime-top", "today", "ALL", ""],
@@ -80,8 +81,9 @@ export const Route = createFileRoute("/_auth/anime/")({
     ],
   }),
   loader: async ({ context }) => {
+    const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     await Promise.all([
-      context.queryClient.ensureQueryData(animeTopWeekQuery),
+      context.queryClient.ensureQueryData(animeTopWeekQuery(lang)),
       context.queryClient.ensureQueryData(animeTopTodayQuery),
       context.queryClient.ensureQueryData(animeTopMoviesQuery),
       context.queryClient.ensureQueryData(animeRecentHomeQuery),
@@ -107,7 +109,7 @@ function AnimeHomePage() {
   const queryClient = useQueryClient();
   const [dismissBusy, setDismissBusy] = useState<string | null>(null);
 
-  const { data: topWeek } = useSuspenseQuery(animeTopWeekQuery);
+  const { data: topWeek } = useSuspenseQuery(animeTopWeekQuery(locale));
   const { data: topToday } = useSuspenseQuery(animeTopTodayQuery);
   const { data: topMovies } = useSuspenseQuery(animeTopMoviesQuery);
   const { data: recent } = useSuspenseQuery(animeRecentHomeQuery);
@@ -186,7 +188,7 @@ function AnimeHomePage() {
                   {t("anime_spotlightLabel")}
                 </span>
                 <span className="rounded-full border border-accent/40 bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent">
-                  {hero.format}
+                  {formatAnimeFormat(hero.format, locale)}
                 </span>
                 {hero.year > 0 ? (
                   <span className="rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs text-muted-foreground">
@@ -203,7 +205,7 @@ function AnimeHomePage() {
 
               <div className="space-y-1">
                 <h1 className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl">
-                  {hero.title}
+                  {locale === "it" && hero.italianTitle ? hero.italianTitle : hero.title}
                 </h1>
                 {hero.nativeTitle ? (
                   <p className="text-sm font-medium tracking-wide text-primary/80 sm:text-base">
@@ -230,7 +232,7 @@ function AnimeHomePage() {
                     search={{ genre }}
                     className="rounded-md border border-border/80 bg-secondary/60 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
                   >
-                    {genre}
+                    {formatAnimeGenre(genre, locale)}
                   </Link>
                 ))}
               </div>
@@ -314,7 +316,7 @@ function AnimeHomePage() {
             search={{ genre }}
             className="rounded-full border border-border/80 bg-card/70 px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:bg-primary/10 hover:text-foreground"
           >
-            {genre}
+            {formatAnimeGenre(genre, locale)}
           </Link>
         ))}
       </section>

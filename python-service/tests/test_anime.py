@@ -60,7 +60,7 @@ class TestAnimeApi(unittest.TestCase):
         self.assertEqual(body["domain"], "ani.pm")
         self.assertTrue(body["enabled"])
         provider_ids = [p["id"] for p in body.get("providers", [])]
-        self.assertEqual(provider_ids, ["anipm", "animeunity", "animeworld"])
+        self.assertEqual(provider_ids, ["anipm", "animeworld"])
 
     def test_anime_top_filters_adult_and_normalizes(self) -> None:
         fake_payload = {

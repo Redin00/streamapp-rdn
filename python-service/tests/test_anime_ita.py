@@ -1,13 +1,12 @@
-"""Unit tests for Italian Anime providers (AnimeUnity & AnimeWorld) and /anime/stream."""
+"""Unit tests for the Italian Anime provider (AnimeWorld) and /anime/stream."""
 
 from __future__ import annotations
 
-import html
 import json
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -37,11 +36,6 @@ class _FakeResponse:
         if self._json_data is not None:
             return self._json_data
         return json.loads(self.text)
-
-
-def _inertia_html(props: Dict[str, Any]) -> str:
-    payload = html.escape(json.dumps({"component": "Anime", "props": props}), quote=True)
-    return f'<html><body><div id="app" data-page="{payload}"></div></body></html>'
 
 
 def _sample_anipm_series(
@@ -76,7 +70,7 @@ def _sample_anipm_series(
     }
 
 
-class TestAnimeItaProviders(unittest.TestCase):
+class TestAnimeWorldProvider(unittest.TestCase):
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
         self._orig_db_path = db.DB_PATH
@@ -98,14 +92,14 @@ class TestAnimeItaProviders(unittest.TestCase):
         token = auth.create_session(int(row["id"]))
         return {"Authorization": f"Bearer {token}"}
 
-    def test_admin_can_configure_and_disable_ita_domains(self) -> None:
+    def test_admin_can_configure_and_disable_animeworld_domain(self) -> None:
         headers = self._admin_headers()
 
         res_get = self.client.get("/settings/domains", headers=headers)
         self.assertEqual(res_get.status_code, 200)
         body = res_get.json()
-        self.assertEqual(body["animeunityDomain"], anime_ita.DEFAULT_ANIMEUNITY_DOMAIN)
         self.assertEqual(body["animeworldDomain"], anime_ita.DEFAULT_ANIMEWORLD_DOMAIN)
+        self.assertNotIn("animeunityDomain", body)
 
         # Reject private/local hostnames (SSRF guard)
         res_bad = self.client.put(
@@ -113,32 +107,48 @@ class TestAnimeItaProviders(unittest.TestCase):
             headers=headers,
             json={
                 "vixsrcDomain": "vixsrc.to",
-                "animeunityDomain": "127.0.0.1",
+                "animeworldDomain": "127.0.0.1",
             },
         )
         self.assertEqual(res_bad.status_code, 422)
 
-        # Disable AnimeWorld by setting empty string, customize AnimeUnity domain
-        res_put = self.client.put(
+        # Customize AnimeWorld domain
+        res_custom = self.client.put(
             "/settings/domains",
             headers=headers,
             json={
                 "vixsrcDomain": "vixsrc.to",
                 "bingeapiDomain": "bingeapi.st",
                 "anipmDomain": "ani.pm",
-                "animeunityDomain": "animeunity.example",
+                "animeworldDomain": "animeworld.example",
+            },
+        )
+        self.assertEqual(res_custom.status_code, 200)
+        self.assertEqual(res_custom.json()["animeworldDomain"], "animeworld.example")
+
+        cfg_custom = self.client.get("/anime/config").json()
+        by_id = {p["id"]: p for p in cfg_custom["providers"]}
+        self.assertEqual(list(by_id.keys()), ["anipm", "animeworld"])
+        self.assertTrue(by_id["animeworld"]["enabled"])
+        self.assertEqual(by_id["animeworld"]["domain"], "animeworld.example")
+
+        # Disable AnimeWorld by setting empty string
+        res_off = self.client.put(
+            "/settings/domains",
+            headers=headers,
+            json={
+                "vixsrcDomain": "vixsrc.to",
+                "bingeapiDomain": "bingeapi.st",
+                "anipmDomain": "ani.pm",
                 "animeworldDomain": "",
             },
         )
-        self.assertEqual(res_put.status_code, 200)
-        self.assertEqual(res_put.json()["animeunityDomain"], "animeunity.example")
-        self.assertEqual(res_put.json()["animeworldDomain"], "")
+        self.assertEqual(res_off.status_code, 200)
+        self.assertEqual(res_off.json()["animeworldDomain"], "")
 
-        cfg = self.client.get("/anime/config").json()
-        by_id = {p["id"]: p for p in cfg["providers"]}
-        self.assertTrue(by_id["animeunity"]["enabled"])
-        self.assertEqual(by_id["animeunity"]["domain"], "animeunity.example")
-        self.assertFalse(by_id["animeworld"]["enabled"])
+        cfg_off = self.client.get("/anime/config").json()
+        by_id_off = {p["id"]: p for p in cfg_off["providers"]}
+        self.assertFalse(by_id_off["animeworld"]["enabled"])
 
         # Disabled provider returns clean 503 disabled error
         with patch("anime.anime_series", return_value=_sample_anipm_series()):
@@ -146,164 +156,7 @@ class TestAnimeItaProviders(unittest.TestCase):
         self.assertEqual(res_dis.status_code, 503)
         self.assertEqual(res_dis.json()["detail"]["code"], "disabled")
 
-    def test_animeunity_resolves_hls_sub_and_dub_and_handles_asn_fallback(self) -> None:
-        vixcloud_hls_page = """
-        <script>
-        window.masterPlaylist = {
-            params: {
-                'token': 'abc123tok',
-                'expires': '1999999999',
-                'asn': '',
-            },
-            url: 'https://vixcloud.cc/playlist/224978',
-        }
-        window.canPlayFHD = true
-        </script>
-        """
-        vixcloud_asn_page = """
-        <script>
-        window.masterPlaylist = {
-            params: {
-                'token': 'abc123tok',
-                'expires': '1999999999',
-                'asn': '12345',
-            },
-            url: 'https://vixcloud.cc/playlist/321087',
-        }
-        window.canPlayFHD = true
-        </script>
-        """
-
-        def fake_get(url: str, params: Optional[Dict[str, Any]] = None, **kwargs: Any) -> _FakeResponse:
-            if url.endswith("/api/search"):
-                return _FakeResponse(
-                    url=url,
-                    json_data={
-                        "data": [
-                            {
-                                "id": 4851,
-                                "slug": "frieren-beyond-journeys-end",
-                                "title": "Frieren: Beyond Journey's End",
-                                "title_ja": "Sousou no Frieren",
-                                "type": "tv",
-                                "year": 2023,
-                            }
-                        ]
-                    },
-                )
-            if url.endswith("/anime/4851-frieren-beyond-journeys-end"):
-                return _FakeResponse(
-                    url=url,
-                    text=_inertia_html(
-                        {
-                            "anime": {
-                                "id": 4851,
-                                "slug": "frieren-beyond-journeys-end",
-                                "title": "Frieren: Beyond Journey's End",
-                                "anilist_id": 154587,
-                                "mal_id": 52991,
-                                "variants": [
-                                    {"language": "jpn", "episodes_count": 28},
-                                    {"language": "ita", "episodes_count": 28},
-                                ],
-                            }
-                        }
-                    ),
-                )
-            if url.endswith("/api/anime/4851/episodes"):
-                return _FakeResponse(
-                    url=url,
-                    json_data={
-                        "episodes": [
-                            {
-                                "id": 61695,
-                                "number": "1",
-                                "seq_number_start": 1,
-                                "seq_number_end": 1,
-                                "videos": [
-                                    {"id": 74008, "language": "jpn", "scws_id": 224978, "is_hidden": False},
-                                    {"id": 74644, "language": "ita", "scws_id": 321087, "is_hidden": False},
-                                ],
-                            }
-                        ]
-                    },
-                )
-            if url.endswith("/anime/4851-frieren-beyond-journeys-end/74008"):
-                return _FakeResponse(
-                    url=url,
-                    text=_inertia_html(
-                        {"embedUrl": "https://vixcloud.cc/embed/224978?token=t1&expires=1999999999"}
-                    ),
-                )
-            if url.endswith("/anime/4851-frieren-beyond-journeys-end/74644"):
-                return _FakeResponse(
-                    url=url,
-                    text=_inertia_html(
-                        {"embedUrl": "https://vixcloud.cc/embed/321087?token=t2&expires=1999999999"}
-                    ),
-                )
-            if "vixcloud.cc/embed/224978" in url:
-                return _FakeResponse(url=url, text=vixcloud_hls_page)
-            if "vixcloud.cc/embed/321087" in url:
-                return _FakeResponse(url=url, text=vixcloud_asn_page)
-            raise AssertionError(f"Unexpected URL: {url}")
-
-        with (
-            patch("anime.anime_series", return_value=_sample_anipm_series()),
-            patch.object(anime_ita._session, "get", side_effect=fake_get),
-        ):
-            r_sub = self.client.get("/anime/stream/154587/1?provider=animeunity&lang=sub")
-            r_dub = self.client.get("/anime/stream/154587/1?provider=animeunity&lang=dub")
-
-        self.assertEqual(r_sub.status_code, 200)
-        sub_body = r_sub.json()
-        self.assertEqual(sub_body["playbackType"], "hls")
-        self.assertIn("https://vixcloud.cc/playlist/224978?token=abc123tok&expires=1999999999&h=1", sub_body["url"])
-        self.assertTrue(sub_body["fhd"])
-        self.assertEqual(sub_body["availableLangs"], {"sub": True, "dub": True})
-
-        # ASN-locked DUB gracefully falls back to embed iframe
-        self.assertEqual(r_dub.status_code, 200)
-        dub_body = r_dub.json()
-        self.assertEqual(dub_body["playbackType"], "embed")
-        self.assertIn("vixcloud.cc/embed/321087", dub_body["url"])
-
-    def test_animeunity_returns_lang_unavailable_when_dub_missing(self) -> None:
-        def fake_get(url: str, params: Optional[Dict[str, Any]] = None, **kwargs: Any) -> _FakeResponse:
-            if url.endswith("/api/search"):
-                return _FakeResponse(
-                    url=url,
-                    json_data={"data": [{"id": 100, "slug": "sub-only", "title": "Sub Only", "year": 2024}]},
-                )
-            if url.endswith("/anime/100-sub-only"):
-                return _FakeResponse(
-                    url=url,
-                    text=_inertia_html(
-                        {
-                            "anime": {
-                                "id": 100,
-                                "slug": "sub-only",
-                                "title": "Sub Only",
-                                "anilist_id": 77777,
-                                "variants": [{"language": "jpn", "episodes_count": 12}],
-                            }
-                        }
-                    ),
-                )
-            raise AssertionError(f"Unexpected URL: {url}")
-
-        with (
-            patch("anime.anime_series", return_value=_sample_anipm_series(77777, 88888, "Sub Only")),
-            patch.object(anime_ita._session, "get", side_effect=fake_get),
-        ):
-            res = self.client.get("/anime/stream/77777/1?provider=animeunity&lang=dub")
-
-        self.assertEqual(res.status_code, 404)
-        detail = res.json()["detail"]
-        self.assertEqual(detail["code"], "lang_unavailable")
-        self.assertEqual(detail["availableLangs"], {"sub": True, "dub": False})
-
-    def test_animeworld_resolves_mp4_with_romaji_fallback_and_ignores_sidebar(self) -> None:
+    def test_animeworld_resolves_mp4_with_romaji_fallback_and_avoids_redundant_fetches(self) -> None:
         search_empty_html = '<div class="film-list"></div><div class="clearfix"></div><a href="/play/sidebar-ignore.123" class="name">Sidebar Noise</a>'
         search_romaji_html = """
         <div class="film-list">
@@ -312,6 +165,12 @@ class TestAnimeItaProviders(unittest.TestCase):
               <img alt="L&#x27;attacco dei Giganti" />
             </a>
             <a href="/play/shingeki-no-kyojin.abc1" class="name">L&#x27;attacco dei Giganti</a>
+          </div>
+          <div class="item">
+            <a href="/play/shingeki-no-kyojin-2.xyz9" class="poster">
+              <img alt="L&#x27;attacco dei Giganti 2" />
+            </a>
+            <a href="/play/shingeki-no-kyojin-2.xyz9" class="name">L&#x27;attacco dei Giganti 2</a>
           </div>
           <div class="item">
             <a href="/play/shingeki-no-kyojin-ita.def2" class="poster">
@@ -341,7 +200,10 @@ class TestAnimeItaProviders(unittest.TestCase):
         </div>
         """
 
+        requested_urls: List[str] = []
+
         def fake_get(url: str, params: Optional[Dict[str, Any]] = None, **kwargs: Any) -> _FakeResponse:
+            requested_urls.append(url)
             if url.endswith("/search"):
                 kw = (params or {}).get("keyword", "")
                 if "Shingeki" in kw:
@@ -382,11 +244,55 @@ class TestAnimeItaProviders(unittest.TestCase):
         self.assertEqual(r_sub.status_code, 200)
         self.assertEqual(r_sub.json()["playbackType"], "mp4")
         self.assertEqual(r_sub.json()["url"], "https://cdn.sweetpixel.org/DDL/SnK_01_SUB_ITA.mp4")
+        self.assertIsNone(r_sub.json()["embedUrl"])
         self.assertEqual(r_sub.json()["availableLangs"], {"sub": True, "dub": True})
 
         self.assertEqual(r_dub.status_code, 200)
         self.assertEqual(r_dub.json()["playbackType"], "mp4")
         self.assertEqual(r_dub.json()["url"], "https://cdn.sweetpixel.org/DDL/SnK_01_ITA.mp4")
+
+        # Verify each matched play page was fetched once (episodes reused from memory)
+        # and the unrelated season 2 page was never fetched after matching season 1!
+        self.assertEqual(sum(1 for u in requested_urls if u.endswith("/play/shingeki-no-kyojin.abc1")), 1)
+        self.assertEqual(sum(1 for u in requested_urls if u.endswith("/play/shingeki-no-kyojin-ita.def2")), 1)
+        self.assertEqual(sum(1 for u in requested_urls if "shingeki-no-kyojin-2" in u), 0)
+
+    def test_animeworld_returns_lang_unavailable_when_dub_missing(self) -> None:
+        search_html = """
+        <div class="film-list">
+          <div class="item">
+            <a href="/play/sub-only.abc1" class="poster"><img alt="Sub Only" /></a>
+            <a href="/play/sub-only.abc1" class="name">Sub Only</a>
+          </div>
+        </div>
+        <div class="clearfix"></div>
+        """
+        play_html = """
+        <h2 class="title">Sub Only</h2>
+        <dt>Audio:</dt><dd><a href="/filter?language=jp">Giapponese</a></dd>
+        <a href="https://anilist.co/anime/77777">AL</a>
+        <div class="server active" data-name="9">
+          <a data-id="ep1" data-episode-num="1">1</a>
+        </div>
+        """
+
+        def fake_get(url: str, **kwargs: Any) -> _FakeResponse:
+            if url.endswith("/search"):
+                return _FakeResponse(url=url, text=search_html)
+            if url.endswith("/play/sub-only.abc1"):
+                return _FakeResponse(url=url, text=play_html)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch("anime.anime_series", return_value=_sample_anipm_series(77777, 88888, "Sub Only")),
+            patch.object(anime_ita._session, "get", side_effect=fake_get),
+        ):
+            res = self.client.get("/anime/stream/77777/1?provider=animeworld&lang=dub")
+
+        self.assertEqual(res.status_code, 404)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["code"], "lang_unavailable")
+        self.assertEqual(detail["availableLangs"], {"sub": True, "dub": False})
 
     def test_challenge_response_triggers_cooldown_without_bypass(self) -> None:
         calls = {"count": 0}
@@ -403,15 +309,108 @@ class TestAnimeItaProviders(unittest.TestCase):
             patch("anime.anime_series", return_value=_sample_anipm_series()),
             patch.object(anime_ita._session, "get", side_effect=fake_get),
         ):
-            r1 = self.client.get("/anime/stream/154587/1?provider=animeunity&lang=sub")
-            r2 = self.client.get("/anime/stream/154587/1?provider=animeunity&lang=sub")
+            r1 = self.client.get("/anime/stream/154587/1?provider=animeworld&lang=sub")
+            r2 = self.client.get("/anime/stream/154587/1?provider=animeworld&lang=sub")
 
         self.assertEqual(r1.status_code, 503)
         self.assertEqual(r1.json()["detail"]["code"], "blocked")
         self.assertEqual(r2.status_code, 503)
         self.assertEqual(r2.json()["detail"]["code"], "blocked")
-        # Second request must hit the circuit-breaker without calling upstream again
         self.assertEqual(calls["count"], 1)
+
+    def test_series_lang_it_extracts_italian_synopsis_and_details_from_animeworld(self) -> None:
+        search_html = """
+        <div class="film-list">
+          <div class="item">
+            <a href="/play/shingeki-no-kyojin.abc1" class="poster"><img alt="L&#x27;attacco dei Giganti" /></a>
+            <a href="/play/shingeki-no-kyojin.abc1" class="name">L&#x27;attacco dei Giganti</a>
+          </div>
+        </div>
+        <div class="clearfix"></div>
+        """
+        play_html = """
+        <h2 class="title">L&#x27;attacco dei Giganti</h2>
+        <dt>Audio:</dt><dd><a href="/filter?language=jp">Giapponese</a></dd>
+        <dt>Data di Uscita:</dt><dd>7 Aprile 2013</dd>
+        <div class="desc">Secoli fa l&#x27;umanità fu quasi sterminata dai giganti.<br/>Eren giura di eliminarli tutti.</div>
+        <a href="https://anilist.co/anime/16498">AL</a>
+        <div class="server active" data-name="9">
+          <a data-id="ep1" data-episode-num="1">1</a>
+        </div>
+        """
+
+        anipm_payload = {
+            "data": {
+                **_sample_anipm_series(16498, 16498, "Attack on Titan"),
+                "synopsis": "English synopsis from ani.pm.",
+                "episodeList": [],
+            }
+        }
+
+        def fake_get(url: str, **kwargs: Any) -> _FakeResponse:
+            if url.endswith("/search"):
+                return _FakeResponse(url=url, text=search_html)
+            if url.endswith("/play/shingeki-no-kyojin.abc1"):
+                return _FakeResponse(url=url, text=play_html)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch("anime._anipm_get", return_value=anipm_payload),
+            patch.object(anime_ita._session, "get", side_effect=fake_get),
+        ):
+            r_it = self.client.get("/anime/series/16498?lang=it")
+            r_en = self.client.get("/anime/series/16498?lang=en")
+
+        self.assertEqual(r_it.status_code, 200)
+        it_body = r_it.json()
+        self.assertIn("umanità fu quasi sterminata", it_body["synopsis"])
+        self.assertEqual(it_body["italianTitle"], "L'attacco dei Giganti")
+        self.assertEqual(it_body["releaseDate"], "7 Aprile 2013")
+        self.assertEqual(it_body["itaAvailable"], {"sub": True, "dub": False})
+        self.assertEqual(it_body["metadataSource"], "animeworld")
+
+        # English locale must keep the original ani.pm synopsis untouched
+        self.assertEqual(r_en.status_code, 200)
+        self.assertEqual(r_en.json()["synopsis"], "English synopsis from ani.pm.")
+
+    def test_series_lang_it_falls_back_to_tmdb_when_animeworld_disabled(self) -> None:
+        db.set_setting("animeworld_domain", "")
+        anipm_payload = {
+            "data": {
+                **_sample_anipm_series(154587, 52991, "Frieren: Beyond Journey's End"),
+                "synopsis": "English synopsis.",
+                "episodeList": [],
+            }
+        }
+        tmdb_search = {
+            "results": [
+                {
+                    "id": 209867,
+                    "name": "Frieren - Oltre la fine del viaggio",
+                    "original_name": "葬送のフリーレン",
+                    "overview": "Dopo la sconfitta del Re Demone, l'elfa Frieren intraprende un nuovo viaggio.",
+                    "first_air_date": "2023-09-29",
+                    "genre_ids": [16, 10759, 18],
+                }
+            ]
+        }
+
+        def fake_get(url: str, **kwargs: Any) -> _FakeResponse:
+            if "api.themoviedb.org/3/search/tv" in url:
+                return _FakeResponse(url=url, json_data=tmdb_search)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch("anime._anipm_get", return_value=anipm_payload),
+            patch.object(anime_ita._session, "get", side_effect=fake_get),
+        ):
+            r_it = self.client.get("/anime/series/154587?lang=it")
+
+        self.assertEqual(r_it.status_code, 200)
+        body = r_it.json()
+        self.assertIn("sconfitta del Re Demone", body["synopsis"])
+        self.assertEqual(body["italianTitle"], "Frieren - Oltre la fine del viaggio")
+        self.assertEqual(body["metadataSource"], "tmdb")
 
 
 if __name__ == "__main__":
