@@ -74,11 +74,14 @@ export interface WatchedEpisode {
   watchedAt: number;
 }
 
+export type DataScope = "cinema" | "anime";
+
 /** A user-defined list of saved titles. */
 export interface CustomList {
   id: number;
   name: string;
   description: string;
+  scope?: DataScope;
   createdAt: number;
   updatedAt: number;
   items: LibraryItem[];

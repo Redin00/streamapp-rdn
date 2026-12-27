@@ -121,6 +121,64 @@
   background-image: var(--hero-fade);
 }
 
+/*
+ * Dedicated Anime Mode visual identity:
+ * Neo-Tokyo Midnight Ink + Sakura Rose + Cyber Cyan.
+ * Applied on <html> and the authenticated layout wrapper whenever the user
+ * enters /anime*, transforming surfaces, accents, portals, and backdrops.
+ */
+.anime-theme {
+  --radius: 0.75rem;
+  --background: oklch(0.125 0.028 276);
+  --foreground: oklch(0.965 0.012 290);
+  --card: oklch(0.172 0.034 276);
+  --card-foreground: oklch(0.965 0.012 290);
+  --popover: oklch(0.165 0.034 276);
+  --popover-foreground: oklch(0.965 0.012 290);
+  --primary: oklch(0.68 0.22 350);
+  --primary-foreground: oklch(0.985 0.008 350);
+  --secondary: oklch(0.235 0.042 278);
+  --secondary-foreground: oklch(0.955 0.014 290);
+  --muted: oklch(0.22 0.035 276);
+  --muted-foreground: oklch(0.74 0.032 280);
+  --accent: oklch(0.78 0.14 205);
+  --accent-foreground: oklch(0.14 0.03 240);
+  --destructive: oklch(0.62 0.23 24);
+  --destructive-foreground: oklch(0.98 0.008 24);
+  --border: oklch(0.3 0.052 284);
+  --input: oklch(0.29 0.05 284);
+  --ring: oklch(0.68 0.22 350);
+  --hero-fade: linear-gradient(
+    to top,
+    oklch(0.125 0.028 276) 10%,
+    oklch(0.125 0.028 276 / 0.8) 48%,
+    oklch(0.125 0.028 276 / 0.18) 100%
+  );
+}
+
+.anime-ambient-bg {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(ellipse 65% 40% at 12% 0%, oklch(0.68 0.22 350 / 0.15), transparent 65%),
+    radial-gradient(ellipse 55% 35% at 88% 4%, oklch(0.78 0.14 205 / 0.13), transparent 60%),
+    linear-gradient(to bottom, oklch(0.14 0.034 280 / 0.6) 0%, oklch(0.125 0.028 276) 420px);
+  background-attachment: fixed;
+}
+
+.anime-card-glow {
+  box-shadow: 0 0 0 1px oklch(0.3 0.052 284 / 0.8);
+  transition:
+    transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 260ms ease,
+    box-shadow 260ms ease;
+}
+
+.anime-card-glow:hover {
+  box-shadow:
+    0 12px 30px -12px oklch(0.68 0.22 350 / 0.45),
+    0 0 0 1px oklch(0.68 0.22 350 / 0.75);
+}
+
 @layer base {
   body {
     font-family: var(--font-sans);

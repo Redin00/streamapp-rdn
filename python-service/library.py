@@ -10,7 +10,7 @@ upstream and re-fetching fifty titles to draw a grid is not an option.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +25,23 @@ router = APIRouter()
 
 MAX_LISTS_PER_ACCOUNT = 30
 MAX_ITEMS_PER_LIST = 200
+
+
+def _scope_slug_sql(scope: Optional[str]) -> str:
+    """Return a SQL AND predicate restricting slugs to anime or cinema (non-anime)."""
+    if scope == "anime":
+        return " AND slug LIKE 'anime-%'"
+    if scope == "cinema":
+        return " AND slug NOT LIKE 'anime-%'"
+    return ""
+
+
+def _slug_matches_scope(slug: str, scope: Optional[str]) -> bool:
+    if scope == "anime":
+        return slug.startswith("anime-")
+    if scope == "cinema":
+        return not slug.startswith("anime-")
+    return True
 
 
 def _clean_text(value: str, limit: int) -> str:
@@ -63,12 +80,16 @@ class MarkerUpdate(SnapshotBody):
 
 
 @router.get("/library")
-def list_library(account: Dict[str, Any] = Depends(current_account)) -> List[Dict[str, Any]]:
+def list_library(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> List[Dict[str, Any]]:
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT slug, snapshot, added_at FROM library_items
-            WHERE account_id = ? ORDER BY added_at DESC, rowid DESC
+            WHERE account_id = ?{clause} ORDER BY added_at DESC, rowid DESC
             """,
             (account["id"],),
         ).fetchall()
@@ -120,10 +141,17 @@ def clear_all_history(_: Dict[str, Any] = Depends(require_admin)) -> Response:
     status_code=204,
     dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
 )
-def clear_my_library(account: Dict[str, Any] = Depends(current_account)) -> Response:
-    """Clear only the signed-in account's saved library items."""
+def clear_my_library(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Response:
+    """Clear only the signed-in account's saved library items (optionally scoped to cinema or anime)."""
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
-        conn.execute("DELETE FROM library_items WHERE account_id = ?", (account["id"],))
+        conn.execute(
+            f"DELETE FROM library_items WHERE account_id = ?{clause}",
+            (account["id"],),
+        )
     return Response(status_code=204)
 
 
@@ -132,11 +160,15 @@ def clear_my_library(account: Dict[str, Any] = Depends(current_account)) -> Resp
     status_code=204,
     dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
 )
-def clear_my_markers(account: Dict[str, Any] = Depends(current_account)) -> Response:
-    """Reset all Continue Watching markers to 0 for the signed-in account, keeping history rows."""
+def clear_my_markers(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Response:
+    """Reset Continue Watching markers to 0 for the signed-in account, keeping history rows."""
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
         conn.execute(
-            "UPDATE watch_history SET marker = 0 WHERE account_id = ?",
+            f"UPDATE watch_history SET marker = 0 WHERE account_id = ?{clause}",
             (account["id"],),
         )
     return Response(status_code=204)
@@ -147,10 +179,17 @@ def clear_my_markers(account: Dict[str, Any] = Depends(current_account)) -> Resp
     status_code=204,
     dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
 )
-def clear_my_history(account: Dict[str, Any] = Depends(current_account)) -> Response:
+def clear_my_history(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Response:
     """Clear only the signed-in account's watch history and resume markers."""
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
-        conn.execute("DELETE FROM watch_history WHERE account_id = ?", (account["id"],))
+        conn.execute(
+            f"DELETE FROM watch_history WHERE account_id = ?{clause}",
+            (account["id"],),
+        )
     return Response(status_code=204)
 
 
@@ -159,10 +198,17 @@ def clear_my_history(account: Dict[str, Any] = Depends(current_account)) -> Resp
     status_code=204,
     dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
 )
-def clear_my_watched(account: Dict[str, Any] = Depends(current_account)) -> Response:
+def clear_my_watched(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Response:
     """Clear only the signed-in account's watched movies and episodes checkmarks."""
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
-        conn.execute("DELETE FROM watched_episodes WHERE account_id = ?", (account["id"],))
+        conn.execute(
+            f"DELETE FROM watched_episodes WHERE account_id = ?{clause}",
+            (account["id"],),
+        )
     return Response(status_code=204)
 
 
@@ -171,10 +217,19 @@ def clear_my_watched(account: Dict[str, Any] = Depends(current_account)) -> Resp
     status_code=204,
     dependencies=[Depends(limit_requests("library_write", 90, 60.0))],
 )
-def clear_my_lists(account: Dict[str, Any] = Depends(current_account)) -> Response:
-    """Clear only the signed-in account's custom lists (and their items via cascade)."""
+def clear_my_lists(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Response:
+    """Clear only the signed-in account's custom lists (optionally scoped to cinema or anime)."""
     with connect() as conn:
-        conn.execute("DELETE FROM custom_lists WHERE account_id = ?", (account["id"],))
+        if scope in ("cinema", "anime"):
+            conn.execute(
+                "DELETE FROM custom_lists WHERE account_id = ? AND scope = ?",
+                (account["id"], scope),
+            )
+        else:
+            conn.execute("DELETE FROM custom_lists WHERE account_id = ?", (account["id"],))
     return Response(status_code=204)
 
 
@@ -233,12 +288,14 @@ def remove_from_history(
 def list_history(
     account: Dict[str, Any] = Depends(current_account),
     limit: int = Query(24, ge=1, le=100),
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
 ) -> List[Dict[str, Any]]:
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT slug, season, episode, snapshot, watched_at, marker FROM watch_history
-            WHERE account_id = ? ORDER BY watched_at DESC, rowid DESC LIMIT ?
+            WHERE account_id = ?{clause} ORDER BY watched_at DESC, rowid DESC LIMIT ?
             """,
             (account["id"], limit),
         ).fetchall()
@@ -579,6 +636,7 @@ def set_season_watched(
 class CustomListCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=300)
+    scope: Literal["cinema", "anime"] = "cinema"
 
     @field_validator("name")
     @classmethod
@@ -617,17 +675,31 @@ class CustomListUpdate(BaseModel):
 
 
 @router.get("/lists")
-def get_custom_lists(account: Dict[str, Any] = Depends(current_account)) -> List[Dict[str, Any]]:
+def get_custom_lists(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> List[Dict[str, Any]]:
     with connect() as conn:
-        lists = conn.execute(
-            """
-            SELECT id, name, description, created_at, updated_at
-            FROM custom_lists
-            WHERE account_id = ?
-            ORDER BY updated_at DESC, id DESC
-            """,
-            (account["id"],),
-        ).fetchall()
+        if scope in ("cinema", "anime"):
+            lists = conn.execute(
+                """
+                SELECT id, name, description, scope, created_at, updated_at
+                FROM custom_lists
+                WHERE account_id = ? AND scope = ?
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (account["id"], scope),
+            ).fetchall()
+        else:
+            lists = conn.execute(
+                """
+                SELECT id, name, description, scope, created_at, updated_at
+                FROM custom_lists
+                WHERE account_id = ?
+                ORDER BY updated_at DESC, id DESC
+                """,
+                (account["id"],),
+            ).fetchall()
         if not lists:
             return []
         list_ids = [int(row["id"]) for row in lists]
@@ -644,10 +716,13 @@ def get_custom_lists(account: Dict[str, Any] = Depends(current_account)) -> List
 
     items_by_list: Dict[int, List[Dict[str, Any]]] = {lid: [] for lid in list_ids}
     for row in items_rows:
+        slug_str = str(row["slug"])
+        if not _slug_matches_scope(slug_str, scope):
+            continue
         lid = int(row["list_id"])
         items_by_list.setdefault(lid, []).append(
             {
-                "slug": row["slug"],
+                "slug": slug_str,
                 "title": parse_snapshot(row["snapshot"]),
                 "addedAt": row["added_at"],
             }
@@ -658,6 +733,7 @@ def get_custom_lists(account: Dict[str, Any] = Depends(current_account)) -> List
             "id": int(row["id"]),
             "name": row["name"],
             "description": row["description"],
+            "scope": row["scope"] if row["scope"] in ("cinema", "anime") else "cinema",
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
             "items": items_by_list.get(int(row["id"]), []),
@@ -688,16 +764,17 @@ def create_custom_list(
             )
         cur = conn.execute(
             """
-            INSERT INTO custom_lists (account_id, name, description, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO custom_lists (account_id, name, description, scope, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (account["id"], body.name, body.description, stamp, stamp),
+            (account["id"], body.name, body.description, body.scope, stamp, stamp),
         )
         list_id = int(cur.lastrowid or 0)
     return {
         "id": list_id,
         "name": body.name,
         "description": body.description,
+        "scope": body.scope,
         "createdAt": stamp,
         "updatedAt": stamp,
         "items": [],
@@ -717,7 +794,7 @@ def update_custom_list(
     with connect() as conn:
         row = conn.execute(
             """
-            SELECT id, name, description, created_at
+            SELECT id, name, description, scope, created_at
             FROM custom_lists
             WHERE id = ? AND account_id = ?
             """,
@@ -748,6 +825,7 @@ def update_custom_list(
         "id": int(row["id"]),
         "name": new_name,
         "description": new_desc,
+        "scope": row["scope"] if row["scope"] in ("cinema", "anime") else "cinema",
         "createdAt": row["created_at"],
         "updatedAt": stamp,
         "items": [
@@ -857,24 +935,36 @@ def remove_custom_list_item(
 
 
 @router.get("/profile/stats")
-def get_profile_stats(account: Dict[str, Any] = Depends(current_account)) -> Dict[str, Any]:
+def get_profile_stats(
+    scope: Optional[Literal["cinema", "anime"]] = Query(None),
+    account: Dict[str, Any] = Depends(current_account),
+) -> Dict[str, Any]:
+    clause = _scope_slug_sql(scope)
     with connect() as conn:
         saved_rows = conn.execute(
-            "SELECT slug, snapshot FROM library_items WHERE account_id = ?",
+            f"SELECT slug, snapshot FROM library_items WHERE account_id = ?{clause}",
             (account["id"],),
         ).fetchall()
-        lists_count = int(
-            conn.execute(
-                "SELECT COUNT(*) AS n FROM custom_lists WHERE account_id = ?",
-                (account["id"],),
-            ).fetchone()["n"]
-        )
+        if scope in ("cinema", "anime"):
+            lists_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM custom_lists WHERE account_id = ? AND scope = ?",
+                    (account["id"], scope),
+                ).fetchone()["n"]
+            )
+        else:
+            lists_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM custom_lists WHERE account_id = ?",
+                    (account["id"],),
+                ).fetchone()["n"]
+            )
         history_rows = conn.execute(
-            "SELECT slug, season, episode, snapshot, marker FROM watch_history WHERE account_id = ?",
+            f"SELECT slug, season, episode, snapshot, marker FROM watch_history WHERE account_id = ?{clause}",
             (account["id"],),
         ).fetchall()
         watched_rows = conn.execute(
-            "SELECT slug, season, episode, duration_minutes FROM watched_episodes WHERE account_id = ?",
+            f"SELECT slug, season, episode, duration_minutes FROM watched_episodes WHERE account_id = ?{clause}",
             (account["id"],),
         ).fetchall()
 
@@ -888,6 +978,7 @@ def get_profile_stats(account: Dict[str, Any] = Depends(current_account)) -> Dic
     episodes_watched = sum(1 for row in watched_rows if int(row["season"]) > 0)
     series_watched = len({row["slug"] for row in watched_rows if int(row["season"]) > 0})
 
+    default_ep_min = 24 if scope == "anime" else 42
     total_seconds = sum(max(0, int(row["marker"] or 0)) for row in history_rows)
     for row in watched_rows:
         dur = int(row["duration_minutes"] or 0)
@@ -896,7 +987,7 @@ def get_profile_stats(account: Dict[str, Any] = Depends(current_account)) -> Dic
         elif int(row["season"]) == 0:
             total_seconds += 95 * 60
         else:
-            total_seconds += 42 * 60
+            total_seconds += default_ep_min * 60
 
     genre_counts: Dict[str, int] = {}
     seen_slugs: set[str] = set()

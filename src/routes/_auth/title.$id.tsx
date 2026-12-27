@@ -24,6 +24,9 @@ import {
   historyQuery,
   libraryQuery,
   profileStatsQuery,
+  scopedCustomListsQuery,
+  scopedHistoryQuery,
+  scopedLibraryQuery,
   watchedQuery,
 } from "@/lib/auth/queries";
 import {
@@ -85,10 +88,10 @@ export const Route = createFileRoute("/_auth/title/$id")({
     const lang = (context as { initialLocale?: "it" | "en" }).initialLocale ?? "it";
     const [title] = await Promise.all([
       context.queryClient.ensureQueryData(titleQuery(params.id, lang)),
-      context.queryClient.ensureQueryData(libraryQuery),
-      context.queryClient.ensureQueryData(historyQuery),
+      context.queryClient.ensureQueryData(scopedLibraryQuery("cinema")),
+      context.queryClient.ensureQueryData(scopedHistoryQuery("cinema")),
       context.queryClient.ensureQueryData(watchedQuery),
-      context.queryClient.ensureQueryData(customListsQuery),
+      context.queryClient.ensureQueryData(scopedCustomListsQuery("cinema")),
     ]);
     if (!title) throw notFound();
     return { name: title.name, plot: title.plot };
@@ -124,10 +127,10 @@ function TitlePage() {
   const queryClient = useQueryClient();
   const { t, locale } = useTranslation();
   const { data } = useSuspenseQuery(titleQuery(id, locale));
-  const { data: library } = useSuspenseQuery(libraryQuery);
-  const { data: history } = useSuspenseQuery(historyQuery);
+  const { data: library } = useSuspenseQuery(scopedLibraryQuery("cinema"));
+  const { data: history } = useSuspenseQuery(scopedHistoryQuery("cinema"));
   const { data: watchedList } = useSuspenseQuery(watchedQuery);
-  const { data: customLists } = useSuspenseQuery(customListsQuery);
+  const { data: customLists } = useSuspenseQuery(scopedCustomListsQuery("cinema"));
   const [season, setSeason] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -263,7 +266,9 @@ function TitlePage() {
     if (!trimmed) return;
     setListBusy(true);
     setError(null);
-    const created = await createCustomList({ data: { name: trimmed, description: "" } });
+    const created = await createCustomList({
+      data: { name: trimmed, description: "", scope: "cinema" },
+    });
     if (!created.ok) {
       setListBusy(false);
       setError(created.message);
@@ -295,7 +300,7 @@ function TitlePage() {
         return;
       }
       queryClient.setQueryData<typeof history>(
-        historyQuery.queryKey,
+        scopedHistoryQuery("cinema").queryKey,
         (current) =>
           current?.map((entry) =>
             entry.slug === title.slug && entry.season === season && entry.episode === episode

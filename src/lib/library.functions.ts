@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type {
   CustomList,
+  DataScope,
   LibraryItem,
   MutationResult,
   ProfileStats,
@@ -11,6 +12,8 @@ import type {
 } from "./auth/types";
 import { messageFor, serviceFetch } from "./service";
 import type { TitleSummary, UpcomingItem } from "./streaming/types";
+
+const scopeSchema = z.object({ scope: z.enum(["cinema", "anime"]).optional() }).optional();
 
 const titleSummary = z.object({
   id: z.number(),
@@ -34,25 +37,27 @@ const entryTarget = z.object({
   episode: z.number().int().min(0).max(10000).optional(),
 });
 
-export const getLibrary = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LibraryItem[] | null> => {
+export const getLibrary = createServerFn({ method: "GET" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<LibraryItem[] | null> => {
     try {
-      return await serviceFetch<LibraryItem[]>("/library");
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      return await serviceFetch<LibraryItem[]>(`/library${qs}`);
     } catch {
       return null;
     }
-  },
-);
+  });
 
-export const getHistory = createServerFn({ method: "GET" }).handler(
-  async (): Promise<WatchEntry[] | null> => {
+export const getHistory = createServerFn({ method: "GET" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<WatchEntry[] | null> => {
     try {
-      return await serviceFetch<WatchEntry[]>("/history?limit=100");
+      const qs = data?.scope ? `&scope=${encodeURIComponent(data.scope)}` : "";
+      return await serviceFetch<WatchEntry[]>(`/history?limit=100${qs}`);
     } catch {
       return null;
     }
-  },
-);
+  });
 
 export const addToLibrary = createServerFn({ method: "POST" })
   .validator((data) => save.parse(data))
@@ -311,15 +316,16 @@ export const setSeasonWatched = createServerFn({ method: "POST" })
 /* Custom lists                                                               */
 /* -------------------------------------------------------------------------- */
 
-export const getCustomLists = createServerFn({ method: "GET" }).handler(
-  async (): Promise<CustomList[] | null> => {
+export const getCustomLists = createServerFn({ method: "GET" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<CustomList[] | null> => {
     try {
-      return await serviceFetch<CustomList[]>("/lists");
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      return await serviceFetch<CustomList[]>(`/lists${qs}`);
     } catch {
       return null;
     }
-  },
-);
+  });
 
 export const createCustomList = createServerFn({ method: "POST" })
   .validator((data) =>
@@ -327,6 +333,7 @@ export const createCustomList = createServerFn({ method: "POST" })
       .object({
         name: z.string().trim().min(1).max(80),
         description: z.string().trim().max(300).default(""),
+        scope: z.enum(["cinema", "anime"]).default("cinema"),
       })
       .parse(data),
   )
@@ -427,15 +434,16 @@ export const removeFromCustomList = createServerFn({ method: "POST" })
 /* Profile stats & upcoming releases                                          */
 /* -------------------------------------------------------------------------- */
 
-export const getProfileStats = createServerFn({ method: "GET" }).handler(
-  async (): Promise<ProfileStats | null> => {
+export const getProfileStats = createServerFn({ method: "GET" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<ProfileStats | null> => {
     try {
-      return await serviceFetch<ProfileStats>("/profile/stats");
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      return await serviceFetch<ProfileStats>(`/profile/stats${qs}`);
     } catch {
       return null;
     }
-  },
-);
+  });
 
 export const getUpcoming = createServerFn({ method: "GET" })
   .validator((data: { lang?: "it" | "en" | undefined } | undefined) =>
@@ -453,71 +461,78 @@ export const getUpcoming = createServerFn({ method: "GET" })
 /* Per-user self-clear actions                                                */
 /* -------------------------------------------------------------------------- */
 
-export const clearMyHistory = createServerFn({ method: "POST" }).handler(
-  async (): Promise<MutationResult<null>> => {
+export const clearMyHistory = createServerFn({ method: "POST" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
     try {
-      await serviceFetch<void>("/history/me", { method: "DELETE" });
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      await serviceFetch<void>(`/history/me${qs}`, { method: "DELETE" });
       return { ok: true, data: null };
     } catch (error) {
       return { ok: false, message: messageFor(error) };
     }
-  },
-);
+  });
 
-export const clearMyProgress = createServerFn({ method: "POST" }).handler(
-  async (): Promise<MutationResult<null>> => {
+export const clearMyProgress = createServerFn({ method: "POST" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
     try {
-      await serviceFetch<void>("/history/markers/me", { method: "DELETE" });
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      await serviceFetch<void>(`/history/markers/me${qs}`, { method: "DELETE" });
       return { ok: true, data: null };
     } catch (error) {
       return { ok: false, message: messageFor(error) };
     }
-  },
-);
+  });
 
-export const clearMyWatched = createServerFn({ method: "POST" }).handler(
-  async (): Promise<MutationResult<null>> => {
+export const clearMyWatched = createServerFn({ method: "POST" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
     try {
-      await serviceFetch<void>("/watched/me", { method: "DELETE" });
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      await serviceFetch<void>(`/watched/me${qs}`, { method: "DELETE" });
       return { ok: true, data: null };
     } catch (error) {
       return { ok: false, message: messageFor(error) };
     }
-  },
-);
+  });
 
-export const clearMyLibrary = createServerFn({ method: "POST" }).handler(
-  async (): Promise<MutationResult<null>> => {
+export const clearMyLibrary = createServerFn({ method: "POST" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
     try {
-      await serviceFetch<void>("/library/me", { method: "DELETE" });
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      await serviceFetch<void>(`/library/me${qs}`, { method: "DELETE" });
       return { ok: true, data: null };
     } catch (error) {
       return { ok: false, message: messageFor(error) };
     }
-  },
-);
+  });
 
-export const clearMyCustomLists = createServerFn({ method: "POST" }).handler(
-  async (): Promise<MutationResult<null>> => {
+export const clearMyCustomLists = createServerFn({ method: "POST" })
+  .validator((data: { scope?: DataScope | undefined } | undefined) => scopeSchema.parse(data))
+  .handler(async ({ data }): Promise<MutationResult<null>> => {
     try {
-      await serviceFetch<void>("/lists/me", { method: "DELETE" });
+      const qs = data?.scope ? `?scope=${encodeURIComponent(data.scope)}` : "";
+      await serviceFetch<void>(`/lists/me${qs}`, { method: "DELETE" });
       return { ok: true, data: null };
     } catch (error) {
       return { ok: false, message: messageFor(error) };
     }
-  },
-);
+  });
 
 /** Remove cached client-side watch markers so cleared progress does not resurrect from localStorage. */
-export function clearLocalWatchMarkers(): void {
+export function clearLocalWatchMarkers(scope?: DataScope): void {
   if (typeof window === "undefined") return;
   try {
     const toRemove: string[] = [];
     for (let i = 0; i < window.localStorage.length; i++) {
       const key = window.localStorage.key(i);
-      if (key && key.startsWith("watch-marker:")) {
-        toRemove.push(key);
-      }
+      if (!key || !key.startsWith("watch-marker:")) continue;
+      const isAnimeKey = key.startsWith("watch-marker:anime-");
+      if (scope === "anime" && !isAnimeKey) continue;
+      if (scope === "cinema" && isAnimeKey) continue;
+      toRemove.push(key);
     }
     for (const key of toRemove) {
       window.localStorage.removeItem(key);

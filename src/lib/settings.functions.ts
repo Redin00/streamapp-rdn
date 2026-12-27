@@ -6,6 +6,9 @@ import { messageFor, serviceFetch } from "./service";
 export type DomainSettings = {
   vixsrcDomain: string;
   bingeapiDomain: string;
+  anipmDomain?: string;
+  animeunityDomain?: string;
+  animeworldDomain?: string;
 };
 
 function isValidPublicHostname(value: string): boolean {
@@ -67,6 +70,9 @@ export const updateDomainSettings = createServerFn({ method: "POST" })
       .object({
         vixsrcDomain: domain,
         bingeapiDomain: optionalDomain.optional(),
+        anipmDomain: optionalDomain.optional(),
+        animeunityDomain: optionalDomain.optional(),
+        animeworldDomain: optionalDomain.optional(),
       })
       .parse(data),
   )

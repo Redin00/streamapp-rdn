@@ -16,8 +16,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
-import { historyQuery, profileStatsQuery } from "@/lib/auth/queries";
+import { historyQuery, profileStatsQuery, scopedHistoryQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
+import { isAnimeSlug } from "@/lib/anime/types";
 import {
   clearLocalWatchMarkers,
   clearMyProgress,
@@ -68,7 +69,7 @@ export const Route = createFileRoute("/_auth/")({
       context.queryClient.ensureQueryData(trendingQuery(lang)),
       context.queryClient.ensureQueryData(latestQuery(lang)),
       context.queryClient.ensureQueryData(statusQuery),
-      context.queryClient.ensureQueryData(historyQuery),
+      context.queryClient.ensureQueryData(scopedHistoryQuery("cinema")),
     ]);
   },
   component: Dashboard,
@@ -107,13 +108,14 @@ function Dashboard() {
   const { data: trending } = useSuspenseQuery(trendingQuery(locale));
   const { data: latest } = useSuspenseQuery(latestQuery(locale));
   const { data: status } = useSuspenseQuery(statusQuery);
-  const { data: history } = useSuspenseQuery(historyQuery);
+  const { data: history } = useSuspenseQuery(scopedHistoryQuery("cinema"));
   const hero = trending[0];
 
   const continueWatching = useMemo(() => {
     const items: WatchEntry[] = [];
     const seen = new Set<string>();
     for (const entry of history ?? []) {
+      if (isAnimeSlug(entry.slug)) continue;
       if (entry.marker <= 0) continue;
       if (seen.has(entry.slug)) continue;
       seen.add(entry.slug);
@@ -132,7 +134,7 @@ function Dashboard() {
     setDismissBusy(null);
     if (res.ok) {
       queryClient.setQueryData<typeof history>(
-        historyQuery.queryKey,
+        scopedHistoryQuery("cinema").queryKey,
         (current) =>
           current?.map((item) =>
             item.slug === entry.slug &&
@@ -149,13 +151,13 @@ function Dashboard() {
 
   async function handleClearAllProgress() {
     setClearingProgress(true);
-    const res = await clearMyProgress();
+    const res = await clearMyProgress({ data: { scope: "cinema" } });
     setClearingProgress(false);
     setClearProgressOpen(false);
     if (res.ok) {
-      clearLocalWatchMarkers();
+      clearLocalWatchMarkers("cinema");
       queryClient.setQueryData<typeof history>(
-        historyQuery.queryKey,
+        scopedHistoryQuery("cinema").queryKey,
         (current) => current?.map((item) => ({ ...item, marker: 0 })) ?? null,
       );
       void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });

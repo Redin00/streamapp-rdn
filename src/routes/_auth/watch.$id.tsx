@@ -37,7 +37,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
-import { historyQuery, profileStatsQuery, watchedQuery } from "@/lib/auth/queries";
+import {
+  historyQuery,
+  profileStatsQuery,
+  scopedHistoryQuery,
+  watchedQuery,
+} from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
 import {
   getWatchMarker,
@@ -1838,7 +1843,7 @@ function WatchPage() {
       seasonsCount: title.seasonsCount,
       runtime: title.runtime,
     };
-    queryClient.setQueryData<WatchEntry[] | null>(historyQuery.queryKey, (current) => {
+    const applyEntryUpdate = (current: WatchEntry[] | null | undefined) => {
       if (!current) return current;
       const existing = current.find(
         (entry) => entry.slug === slug && entry.season === season && entry.episode === episode,
@@ -1862,7 +1867,12 @@ function WatchPage() {
         (entry) => !(entry.slug === slug && entry.season === season && entry.episode === episode),
       );
       return [nextEntry, ...rest];
-    });
+    };
+    queryClient.setQueryData<WatchEntry[] | null>(historyQuery.queryKey, applyEntryUpdate);
+    queryClient.setQueryData<WatchEntry[] | null>(
+      scopedHistoryQuery("cinema").queryKey,
+      applyEntryUpdate,
+    );
   }
 
   // Record a play row the moment playback has a resolvable source, so the
@@ -2315,8 +2325,7 @@ function WatchPage() {
       if (rawRecord["source"] === "bingeapi_player" && typeof rawRecord["event"] === "string") {
         const ev = rawRecord["event"].toLowerCase();
         const info = rawRecord["info"];
-        const infoObj =
-          info && typeof info === "object" ? (info as Record<string, unknown>) : null;
+        const infoObj = info && typeof info === "object" ? (info as Record<string, unknown>) : null;
         const extractTime = (val: unknown, obj: Record<string, unknown> | null) =>
           toValidSeconds(val) ??
           (obj

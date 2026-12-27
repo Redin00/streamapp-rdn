@@ -23,6 +23,7 @@ import { useMemo, useState } from "react";
 import { z } from "zod";
 
 import { TitleCard } from "@/components/TitleCard";
+import { isAnimeSlug, parseAnimeId } from "@/lib/anime/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -50,11 +51,16 @@ import {
   historyQuery,
   libraryQuery,
   profileStatsQuery,
+  scopedCustomListsQuery,
+  scopedHistoryQuery,
+  scopedLibraryQuery,
+  scopedProfileStatsQuery,
   upcomingQuery,
   watchedQuery,
 } from "@/lib/auth/queries";
-import type { CustomList, WatchEntry } from "@/lib/auth/types";
+import type { CustomList, DataScope, WatchEntry } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
+import { useSiteTheme } from "@/lib/theme-provider";
 import {
   clearLocalWatchMarkers,
   clearMyCustomLists,
@@ -90,17 +96,23 @@ export const Route = createFileRoute("/_auth/library")({
       { property: "og:title", content: "Library - StreamApp - Rdn" },
     ],
   }),
-  loader: ({ context }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(historyQuery),
-      context.queryClient.ensureQueryData(libraryQuery),
-      context.queryClient.ensureQueryData(customListsQuery),
-      context.queryClient.ensureQueryData(profileStatsQuery),
-    ]),
+  loader: ({ context }) => {
+    const scope: DataScope =
+      (context as { initialTheme?: DataScope }).initialTheme === "anime" ? "anime" : "cinema";
+    return Promise.all([
+      context.queryClient.ensureQueryData(scopedHistoryQuery(scope)),
+      context.queryClient.ensureQueryData(scopedLibraryQuery(scope)),
+      context.queryClient.ensureQueryData(scopedCustomListsQuery(scope)),
+      context.queryClient.ensureQueryData(scopedProfileStatsQuery(scope)),
+    ]);
+  },
   component: LibraryPage,
 });
 
 function episodeBadge(entry: WatchEntry) {
+  if (isAnimeSlug(entry.slug)) {
+    return entry.episode > 0 ? `EP ${entry.episode}` : undefined;
+  }
   return entry.season > 0 ? `S${entry.season} - E${entry.episode}` : undefined;
 }
 
@@ -121,17 +133,20 @@ type ClearTarget = "progress" | "history" | "watched" | "library" | "lists";
 
 function LibraryPage() {
   const { tab: searchTab } = Route.useSearch();
-  const activeTab: LibraryTab = searchTab ?? "list";
+  const { isAnimeTheme } = useSiteTheme();
+  const scope: DataScope = isAnimeTheme ? "anime" : "cinema";
+  const activeTab: LibraryTab =
+    isAnimeTheme && searchTab === "upcoming" ? "list" : (searchTab ?? "list");
   const navigate = Route.useNavigate();
   const queryClient = useQueryClient();
-  const { data: history } = useSuspenseQuery(historyQuery);
-  const { data: library } = useSuspenseQuery(libraryQuery);
-  const { data: customLists } = useSuspenseQuery(customListsQuery);
-  const { data: stats } = useSuspenseQuery(profileStatsQuery);
+  const { data: history } = useSuspenseQuery(scopedHistoryQuery(scope));
+  const { data: library } = useSuspenseQuery(scopedLibraryQuery(scope));
+  const { data: customLists } = useSuspenseQuery(scopedCustomListsQuery(scope));
+  const { data: stats } = useSuspenseQuery(scopedProfileStatsQuery(scope));
   const { t, locale } = useTranslation();
   const upcomingState = useQuery({
     ...upcomingQuery(locale),
-    enabled: activeTab === "upcoming",
+    enabled: !isAnimeTheme && activeTab === "upcoming",
   });
 
   const [error, setError] = useState<string | null>(null);
@@ -235,7 +250,7 @@ function LibraryPage() {
     setError(null);
     const res = editingList
       ? await updateCustomList({ data: { id: editingList.id, name, description } })
-      : await createCustomList({ data: { name, description } });
+      : await createCustomList({ data: { name, description, scope } });
     setListSubmitting(false);
     if (!res.ok) {
       setError(res.message);
@@ -278,14 +293,14 @@ function LibraryPage() {
     setError(null);
     const res =
       target === "progress"
-        ? await clearMyProgress()
+        ? await clearMyProgress({ data: { scope } })
         : target === "history"
-          ? await clearMyHistory()
+          ? await clearMyHistory({ data: { scope } })
           : target === "watched"
-            ? await clearMyWatched()
+            ? await clearMyWatched({ data: { scope } })
             : target === "library"
-              ? await clearMyLibrary()
-              : await clearMyCustomLists();
+              ? await clearMyLibrary({ data: { scope } })
+              : await clearMyCustomLists({ data: { scope } });
     setClearing(false);
     setClearTarget(null);
     if (!res.ok) {
@@ -293,7 +308,7 @@ function LibraryPage() {
       return;
     }
     if (target === "progress" || target === "history") {
-      clearLocalWatchMarkers();
+      clearLocalWatchMarkers(scope);
       void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
     }
     if (target === "watched") {
@@ -350,9 +365,16 @@ function LibraryPage() {
     <div className="min-w-0 space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl font-semibold text-foreground">
-            {t("library_title")}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-3xl font-semibold text-foreground">
+              {t("library_title")}
+            </h1>
+            {isAnimeTheme ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-primary/45 bg-primary/15 px-2.5 py-0.5 text-xs font-bold tracking-wider text-primary">
+                アニメ · {t("nav_anime")}
+              </span>
+            ) : null}
+          </div>
           <p className="mt-1 text-sm text-muted-foreground">
             {t("library_everythingSavedOrPlayed")}
           </p>
@@ -490,12 +512,16 @@ function LibraryPage() {
               icon: History,
               count: history?.length ?? 0,
             },
-            {
-              id: "upcoming",
-              label: t("library_upcoming"),
-              icon: CalendarDays,
-              count: upcomingState.data ? upcomingItems.length : undefined,
-            },
+            ...(!isAnimeTheme
+              ? [
+                  {
+                    id: "upcoming" as const,
+                    label: t("library_upcoming"),
+                    icon: CalendarDays,
+                    count: upcomingState.data ? upcomingItems.length : undefined,
+                  },
+                ]
+              : []),
           ] as const
         ).map(({ id, label, icon: Icon, count }) => (
           <button
@@ -704,28 +730,30 @@ function LibraryPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
-                {(
-                  [
-                    ["all", t("person_filterAll")],
-                    ["movie", t("dashboard_films")],
-                    ["tv", t("dashboard_series")],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setHistoryType(value)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      historyType === value
-                        ? "bg-primary text-primary-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {!isAnimeTheme ? (
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
+                  {(
+                    [
+                      ["all", t("person_filterAll")],
+                      ["movie", t("dashboard_films")],
+                      ["tv", t("dashboard_series")],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setHistoryType(value)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        historyType === value
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
 
               <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
                 {(
@@ -798,20 +826,37 @@ function LibraryPage() {
                         <p className="truncate text-[11px] text-muted-foreground">
                           {formatWatchPosition(entry.marker)}
                         </p>
-                        <Link
-                          to="/watch/$id"
-                          params={{ id: entry.slug }}
-                          search={{
-                            ...(entry.season > 0 || entry.episode > 0
-                              ? { s: entry.season, e: entry.episode }
-                              : {}),
-                            from: "/library?tab=history",
-                          }}
-                          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-                        >
-                          <Play className="size-3 fill-current" />
-                          {t("watch_resume")}
-                        </Link>
+                        {isAnimeSlug(entry.slug) ? (
+                          <Link
+                            to="/anime/watch/$id"
+                            params={{
+                              id: String(parseAnimeId(entry.slug) ?? entry.title.id),
+                            }}
+                            search={{
+                              ep: Math.max(1, entry.episode || 1),
+                              from: "/library?tab=history",
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-pink-400 hover:underline"
+                          >
+                            <Play className="size-3 fill-current" />
+                            {t("watch_resume")}
+                          </Link>
+                        ) : (
+                          <Link
+                            to="/watch/$id"
+                            params={{ id: entry.slug }}
+                            search={{
+                              ...(entry.season > 0 || entry.episode > 0
+                                ? { s: entry.season, e: entry.episode }
+                                : {}),
+                              from: "/library?tab=history",
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                          >
+                            <Play className="size-3 fill-current" />
+                            {t("watch_resume")}
+                          </Link>
+                        )}
                       </div>
                     ) : null}
                   </div>

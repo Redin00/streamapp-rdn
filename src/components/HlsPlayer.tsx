@@ -14,10 +14,12 @@ export interface HlsPlayerHandle {
 export interface HlsPlayerProps {
   src: string;
   title: string;
+  /** Playback mode. Defaults to "hls"; set "mp4" for direct HTML5 video streams. */
+  mediaType?: "hls" | "mp4" | undefined;
   /** Called when playback cannot recover, so the caller can fall back to the embed. */
   onFatal?: () => void;
-  /** Called periodically while the video plays, with the current playback position in seconds. */
-  onTimeUpdate?: (seconds: number) => void;
+  /** Called periodically while the video plays, with the current playback position (and optional duration) in seconds. */
+  onTimeUpdate?: (seconds: number, duration?: number) => void;
   /** Called when local playback starts. */
   onPlay?: (seconds: number) => void;
   /** Called when local playback pauses. */
@@ -34,6 +36,7 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
   {
     src,
     title,
+    mediaType = "hls",
     onFatal,
     onTimeUpdate,
     onPlay,
@@ -169,7 +172,6 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       };
     }
     return;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSeconds]);
 
   useEffect(() => {
@@ -194,7 +196,9 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
           suppressEventsUntilRef.current = Date.now() + 1000;
           video.currentTime = target;
           pendingSeekRef.current = null;
-        } catch {}
+        } catch {
+          // ignore seek errors before metadata loads
+        }
       }
     };
 
@@ -218,36 +222,46 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       );
     };
 
-    void (async () => {
-      const { default: HlsClient } = await import("hls.js");
-      if (cancelled) return;
+    const isDirectVideo = mediaType === "mp4" || /\.(?:mp4|webm|m4v)(?:[?#]|$)/i.test(src);
 
-      if (!HlsClient.isSupported()) {
-        playNatively();
-        return;
-      }
+    if (isDirectVideo) {
+      playNatively();
+    } else {
+      void (async () => {
+        const { default: HlsClient } = await import("hls.js");
+        if (cancelled) return;
 
-      hls = new HlsClient({ enableWorker: true });
-      hls.on(HlsClient.Events.ERROR, (_event, data) => {
-        if (!data.fatal || !hls) return;
-        if (data.type === HlsClient.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else onFatalRef.current?.();
-      });
-      hls.loadSource(src);
-      hls.attachMedia(video);
+        if (!HlsClient.isSupported()) {
+          playNatively();
+          return;
+        }
 
-      video.addEventListener(
-        "canplay",
-        () => {
-          if (!cancelled) applyInitialSeek();
-        },
-        { once: true },
-      );
-    })();
+        hls = new HlsClient({ enableWorker: true });
+        hls.on(HlsClient.Events.ERROR, (_event, data) => {
+          if (!data.fatal || !hls) return;
+          if (data.type === HlsClient.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else onFatalRef.current?.();
+        });
+        hls.loadSource(src);
+        hls.attachMedia(video);
+
+        video.addEventListener(
+          "canplay",
+          () => {
+            if (!cancelled) applyInitialSeek();
+          },
+          { once: true },
+        );
+      })();
+    }
 
     timeHandler = () => {
       const handler = onTimeUpdateRef.current;
-      if (handler) handler(video.currentTime);
+      if (handler) {
+        const dur =
+          Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+        handler(video.currentTime, dur);
+      }
     };
     playHandler = () => {
       if (pauseDebounceTimer) {
@@ -309,7 +323,7 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       if (seekedHandler) video.removeEventListener("seeked", seekedHandler);
       if (endedHandler) video.removeEventListener("ended", endedHandler);
     };
-  }, [src]);
+  }, [src, mediaType]);
 
   return (
     <video

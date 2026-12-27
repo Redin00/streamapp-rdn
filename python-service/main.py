@@ -61,6 +61,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
+from anime import DEFAULT_ANIPM_DOMAIN, clear_anime_cache, get_anipm_domain, router as anime_router
+from anime_ita import (
+    DEFAULT_ANIMEUNITY_DOMAIN,
+    DEFAULT_ANIMEWORLD_DOMAIN,
+    get_animeunity_domain,
+    get_animeworld_domain,
+)
 from auth import bootstrap_admin, current_account, require_admin
 from auth import router as auth_router
 from db import (
@@ -576,6 +583,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(library_router)
 app.include_router(party_router)
+app.include_router(anime_router)
 
 
 @app.websocket("/ws/party/{code}")
@@ -1148,6 +1156,9 @@ def _validate_public_domain(value: str, *, allow_empty: bool = False) -> str:
 class DomainSettings(BaseModel):
     vixsrcDomain: str = Field(min_length=1, max_length=253)
     bingeapiDomain: Optional[str] = Field(default=None, max_length=253)
+    anipmDomain: Optional[str] = Field(default=None, max_length=253)
+    animeunityDomain: Optional[str] = Field(default=None, max_length=253)
+    animeworldDomain: Optional[str] = Field(default=None, max_length=253)
     scDomain: Optional[str] = Field(default=None, max_length=253)
 
     @field_validator("vixsrcDomain")
@@ -1155,7 +1166,7 @@ class DomainSettings(BaseModel):
     def validate_domain(cls, value: str) -> str:
         return _validate_public_domain(value, allow_empty=False)
 
-    @field_validator("bingeapiDomain")
+    @field_validator("bingeapiDomain", "anipmDomain", "animeunityDomain", "animeworldDomain")
     @classmethod
     def validate_optional_domain(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -1168,6 +1179,17 @@ def get_domain_settings(_: Dict[str, Any] = Depends(require_admin)):
     return {
         "vixsrcDomain": get_setting("vixsrc_domain", VIXSRC_DOMAIN),
         "bingeapiDomain": get_setting("bingeapi_domain", BINGEAPI_DOMAIN),
+        "anipmDomain": get_setting(
+            "anipm_domain", os.environ.get("SC_ANIPM_DOMAIN", DEFAULT_ANIPM_DOMAIN)
+        ),
+        "animeunityDomain": get_setting(
+            "animeunity_domain",
+            os.environ.get("SC_ANIMEUNITY_DOMAIN", DEFAULT_ANIMEUNITY_DOMAIN),
+        ),
+        "animeworldDomain": get_setting(
+            "animeworld_domain",
+            os.environ.get("SC_ANIMEWORLD_DOMAIN", DEFAULT_ANIMEWORLD_DOMAIN),
+        ),
     }
 
 
@@ -1178,6 +1200,18 @@ def update_domain_settings(
     set_setting("vixsrc_domain", body.vixsrcDomain)
     if body.bingeapiDomain is not None:
         set_setting("bingeapi_domain", body.bingeapiDomain)
+    anime_changed = False
+    if body.anipmDomain is not None:
+        set_setting("anipm_domain", body.anipmDomain)
+        anime_changed = True
+    if body.animeunityDomain is not None:
+        set_setting("animeunity_domain", body.animeunityDomain)
+        anime_changed = True
+    if body.animeworldDomain is not None:
+        set_setting("animeworld_domain", body.animeworldDomain)
+        anime_changed = True
+    if anime_changed:
+        clear_anime_cache()
     configure_domains(
         body.vixsrcDomain,
         bingeapi_domain=body.bingeapiDomain,
@@ -1185,6 +1219,9 @@ def update_domain_settings(
     return {
         "vixsrcDomain": VIXSRC_DOMAIN,
         "bingeapiDomain": BINGEAPI_DOMAIN,
+        "anipmDomain": get_anipm_domain(),
+        "animeunityDomain": get_animeunity_domain(),
+        "animeworldDomain": get_animeworld_domain(),
     }
 
 
@@ -1753,6 +1790,8 @@ def upcoming_releases(
 
     for row in (*lib_rows, *hist_rows):
         slug = str(row["slug"])
+        if slug.startswith("anime-"):
+            continue
         snap = parse_snapshot(row["snapshot"])
         match = re.match(r"^(\d+)(?:-(movie|tv))?", slug)
         raw_id = snap.get("id")

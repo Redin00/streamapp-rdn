@@ -17,9 +17,15 @@ import { Route as AuthAdminRouteImport } from './routes/_auth/admin'
 import { Route as AuthBrowseRouteImport } from './routes/_auth/browse'
 import { Route as AuthLibraryRouteImport } from './routes/_auth/library'
 import { Route as AuthSearchRouteImport } from './routes/_auth/search'
+import { Route as AuthAnimeIndexRouteImport } from './routes/_auth/anime/index'
+import { Route as AuthAnimeIdRouteImport } from './routes/_auth/anime/$id'
+import { Route as AuthAnimeBrowseRouteImport } from './routes/_auth/anime/browse'
+import { Route as AuthAnimeScheduleRouteImport } from './routes/_auth/anime/schedule'
+import { Route as AuthAnimeSearchRouteImport } from './routes/_auth/anime/search'
 import { Route as AuthPersonIdRouteImport } from './routes/_auth/person.$id'
 import { Route as AuthTitleIdRouteImport } from './routes/_auth/title.$id'
 import { Route as AuthWatchIdRouteImport } from './routes/_auth/watch.$id'
+import { Route as AuthAnimeWatchIdRouteImport } from './routes/_auth/anime/watch.$id'
 
 const AuthRoute = AuthRouteImport.update({
   id: '/_auth',
@@ -60,6 +66,31 @@ const AuthSearchRoute = AuthSearchRouteImport.update({
   path: '/search',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthAnimeIndexRoute = AuthAnimeIndexRouteImport.update({
+  id: '/anime/',
+  path: '/anime/',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthAnimeIdRoute = AuthAnimeIdRouteImport.update({
+  id: '/anime/$id',
+  path: '/anime/$id',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthAnimeBrowseRoute = AuthAnimeBrowseRouteImport.update({
+  id: '/anime/browse',
+  path: '/anime/browse',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthAnimeScheduleRoute = AuthAnimeScheduleRouteImport.update({
+  id: '/anime/schedule',
+  path: '/anime/schedule',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthAnimeSearchRoute = AuthAnimeSearchRouteImport.update({
+  id: '/anime/search',
+  path: '/anime/search',
+  getParentRoute: () => AuthRoute,
+} as any)
 const AuthPersonIdRoute = AuthPersonIdRouteImport.update({
   id: '/person/$id',
   path: '/person/$id',
@@ -75,6 +106,11 @@ const AuthWatchIdRoute = AuthWatchIdRouteImport.update({
   path: '/watch/$id',
   getParentRoute: () => AuthRoute,
 } as any)
+const AuthAnimeWatchIdRoute = AuthAnimeWatchIdRouteImport.update({
+  id: '/anime/watch/$id',
+  path: '/anime/watch/$id',
+  getParentRoute: () => AuthRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthIndexRoute
@@ -84,9 +120,15 @@ export interface FileRoutesByFullPath {
   '/browse': typeof AuthBrowseRoute
   '/library': typeof AuthLibraryRoute
   '/search': typeof AuthSearchRoute
+  '/anime/$id': typeof AuthAnimeIdRoute
+  '/anime/browse': typeof AuthAnimeBrowseRoute
+  '/anime/schedule': typeof AuthAnimeScheduleRoute
+  '/anime/search': typeof AuthAnimeSearchRoute
   '/person/$id': typeof AuthPersonIdRoute
   '/title/$id': typeof AuthTitleIdRoute
   '/watch/$id': typeof AuthWatchIdRoute
+  '/anime/': typeof AuthAnimeIndexRoute
+  '/anime/watch/$id': typeof AuthAnimeWatchIdRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -96,9 +138,15 @@ export interface FileRoutesByTo {
   '/library': typeof AuthLibraryRoute
   '/search': typeof AuthSearchRoute
   '/': typeof AuthIndexRoute
+  '/anime/$id': typeof AuthAnimeIdRoute
+  '/anime/browse': typeof AuthAnimeBrowseRoute
+  '/anime/schedule': typeof AuthAnimeScheduleRoute
+  '/anime/search': typeof AuthAnimeSearchRoute
   '/person/$id': typeof AuthPersonIdRoute
   '/title/$id': typeof AuthTitleIdRoute
   '/watch/$id': typeof AuthWatchIdRoute
+  '/anime': typeof AuthAnimeIndexRoute
+  '/anime/watch/$id': typeof AuthAnimeWatchIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -110,9 +158,15 @@ export interface FileRoutesById {
   '/_auth/library': typeof AuthLibraryRoute
   '/_auth/search': typeof AuthSearchRoute
   '/_auth/': typeof AuthIndexRoute
+  '/_auth/anime/$id': typeof AuthAnimeIdRoute
+  '/_auth/anime/browse': typeof AuthAnimeBrowseRoute
+  '/_auth/anime/schedule': typeof AuthAnimeScheduleRoute
+  '/_auth/anime/search': typeof AuthAnimeSearchRoute
   '/_auth/person/$id': typeof AuthPersonIdRoute
   '/_auth/title/$id': typeof AuthTitleIdRoute
   '/_auth/watch/$id': typeof AuthWatchIdRoute
+  '/_auth/anime/': typeof AuthAnimeIndexRoute
+  '/_auth/anime/watch/$id': typeof AuthAnimeWatchIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -124,9 +178,15 @@ export interface FileRouteTypes {
     | '/browse'
     | '/library'
     | '/search'
+    | '/anime/$id'
+    | '/anime/browse'
+    | '/anime/schedule'
+    | '/anime/search'
     | '/person/$id'
     | '/title/$id'
     | '/watch/$id'
+    | '/anime/'
+    | '/anime/watch/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -136,9 +196,15 @@ export interface FileRouteTypes {
     | '/library'
     | '/search'
     | '/'
+    | '/anime/$id'
+    | '/anime/browse'
+    | '/anime/schedule'
+    | '/anime/search'
     | '/person/$id'
     | '/title/$id'
     | '/watch/$id'
+    | '/anime'
+    | '/anime/watch/$id'
   id:
     | '__root__'
     | '/_auth'
@@ -149,9 +215,15 @@ export interface FileRouteTypes {
     | '/_auth/library'
     | '/_auth/search'
     | '/_auth/'
+    | '/_auth/anime/$id'
+    | '/_auth/anime/browse'
+    | '/_auth/anime/schedule'
+    | '/_auth/anime/search'
     | '/_auth/person/$id'
     | '/_auth/title/$id'
     | '/_auth/watch/$id'
+    | '/_auth/anime/'
+    | '/_auth/anime/watch/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -218,6 +290,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthSearchRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/anime/': {
+      id: '/_auth/anime/'
+      path: '/anime'
+      fullPath: '/anime/'
+      preLoaderRoute: typeof AuthAnimeIndexRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/anime/$id': {
+      id: '/_auth/anime/$id'
+      path: '/anime/$id'
+      fullPath: '/anime/$id'
+      preLoaderRoute: typeof AuthAnimeIdRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/anime/browse': {
+      id: '/_auth/anime/browse'
+      path: '/anime/browse'
+      fullPath: '/anime/browse'
+      preLoaderRoute: typeof AuthAnimeBrowseRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/anime/schedule': {
+      id: '/_auth/anime/schedule'
+      path: '/anime/schedule'
+      fullPath: '/anime/schedule'
+      preLoaderRoute: typeof AuthAnimeScheduleRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/_auth/anime/search': {
+      id: '/_auth/anime/search'
+      path: '/anime/search'
+      fullPath: '/anime/search'
+      preLoaderRoute: typeof AuthAnimeSearchRouteImport
+      parentRoute: typeof AuthRoute
+    }
     '/_auth/person/$id': {
       id: '/_auth/person/$id'
       path: '/person/$id'
@@ -239,6 +346,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthWatchIdRouteImport
       parentRoute: typeof AuthRoute
     }
+    '/_auth/anime/watch/$id': {
+      id: '/_auth/anime/watch/$id'
+      path: '/anime/watch/$id'
+      fullPath: '/anime/watch/$id'
+      preLoaderRoute: typeof AuthAnimeWatchIdRouteImport
+      parentRoute: typeof AuthRoute
+    }
   }
 }
 
@@ -248,9 +362,15 @@ interface AuthRouteChildren {
   AuthLibraryRoute: typeof AuthLibraryRoute
   AuthSearchRoute: typeof AuthSearchRoute
   AuthIndexRoute: typeof AuthIndexRoute
+  AuthAnimeIdRoute: typeof AuthAnimeIdRoute
+  AuthAnimeBrowseRoute: typeof AuthAnimeBrowseRoute
+  AuthAnimeScheduleRoute: typeof AuthAnimeScheduleRoute
+  AuthAnimeSearchRoute: typeof AuthAnimeSearchRoute
   AuthPersonIdRoute: typeof AuthPersonIdRoute
   AuthTitleIdRoute: typeof AuthTitleIdRoute
   AuthWatchIdRoute: typeof AuthWatchIdRoute
+  AuthAnimeIndexRoute: typeof AuthAnimeIndexRoute
+  AuthAnimeWatchIdRoute: typeof AuthAnimeWatchIdRoute
 }
 
 const AuthRouteChildren: AuthRouteChildren = {
@@ -259,9 +379,15 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthLibraryRoute: AuthLibraryRoute,
   AuthSearchRoute: AuthSearchRoute,
   AuthIndexRoute: AuthIndexRoute,
+  AuthAnimeIdRoute: AuthAnimeIdRoute,
+  AuthAnimeBrowseRoute: AuthAnimeBrowseRoute,
+  AuthAnimeScheduleRoute: AuthAnimeScheduleRoute,
+  AuthAnimeSearchRoute: AuthAnimeSearchRoute,
   AuthPersonIdRoute: AuthPersonIdRoute,
   AuthTitleIdRoute: AuthTitleIdRoute,
   AuthWatchIdRoute: AuthWatchIdRoute,
+  AuthAnimeIndexRoute: AuthAnimeIndexRoute,
+  AuthAnimeWatchIdRoute: AuthAnimeWatchIdRoute,
 }
 
 const AuthRouteWithChildren = AuthRoute._addFileChildren(AuthRouteChildren)

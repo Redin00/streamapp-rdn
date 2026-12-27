@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS custom_lists (
     account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     name        TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
+    scope       TEXT NOT NULL DEFAULT 'cinema',
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
@@ -157,6 +158,12 @@ def init_db() -> None:
         try:
             conn.execute(
                 "ALTER TABLE watched_episodes ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 0"
+            )
+        except sqlite3.OperationalError:
+            pass  # column already present
+        try:
+            conn.execute(
+                "ALTER TABLE custom_lists ADD COLUMN scope TEXT NOT NULL DEFAULT 'cinema'"
             )
         except sqlite3.OperationalError:
             pass  # column already present

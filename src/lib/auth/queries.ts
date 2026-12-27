@@ -9,6 +9,7 @@ import {
   getUpcoming,
   getWatchedEpisodes,
 } from "../library.functions";
+import type { DataScope } from "./types";
 
 /**
  * `staleTime: Infinity` because the viewer only changes on sign-in and sign-out,
@@ -23,13 +24,25 @@ export const viewerQuery = queryOptions({
 
 export const libraryQuery = queryOptions({
   queryKey: ["library"],
-  queryFn: () => getLibrary(),
+  queryFn: () => getLibrary({}),
 });
+
+export const scopedLibraryQuery = (scope: DataScope) =>
+  queryOptions({
+    queryKey: ["library", scope],
+    queryFn: () => getLibrary({ data: { scope } }),
+  });
 
 export const historyQuery = queryOptions({
   queryKey: ["history"],
-  queryFn: () => getHistory(),
+  queryFn: () => getHistory({}),
 });
+
+export const scopedHistoryQuery = (scope: DataScope) =>
+  queryOptions({
+    queryKey: ["history", scope],
+    queryFn: () => getHistory({ data: { scope } }),
+  });
 
 export const watchedQuery = queryOptions({
   queryKey: ["watched"],
@@ -38,13 +51,25 @@ export const watchedQuery = queryOptions({
 
 export const customListsQuery = queryOptions({
   queryKey: ["custom-lists"],
-  queryFn: () => getCustomLists(),
+  queryFn: () => getCustomLists({}),
 });
+
+export const scopedCustomListsQuery = (scope: DataScope) =>
+  queryOptions({
+    queryKey: ["custom-lists", scope],
+    queryFn: () => getCustomLists({ data: { scope } }),
+  });
 
 export const profileStatsQuery = queryOptions({
   queryKey: ["profile-stats"],
-  queryFn: () => getProfileStats(),
+  queryFn: () => getProfileStats({}),
 });
+
+export const scopedProfileStatsQuery = (scope: DataScope) =>
+  queryOptions({
+    queryKey: ["profile-stats", scope],
+    queryFn: () => getProfileStats({ data: { scope } }),
+  });
 
 export const upcomingQuery = (lang: "it" | "en") =>
   queryOptions({

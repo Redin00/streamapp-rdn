@@ -26,7 +26,12 @@ export function sanitizeBackTarget(
     return undefined;
   }
   const pathOnly = (trimmed.split("?")[0] ?? "").split("#")[0] ?? "";
-  if (pathOnly === "/watch" || pathOnly.startsWith("/watch/")) {
+  if (
+    pathOnly === "/watch" ||
+    pathOnly.startsWith("/watch/") ||
+    pathOnly === "/anime/watch" ||
+    pathOnly.startsWith("/anime/watch/")
+  ) {
     return undefined;
   }
   if (!options?.allowTitle && (pathOnly === "/title" || pathOnly.startsWith("/title/"))) {

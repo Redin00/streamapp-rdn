@@ -510,6 +510,56 @@ class TestLibraryAndPerson(unittest.TestCase):
         self.assertEqual([h["slug"] for h in hist_final], [m1["slug"], m2["slug"]])
         self.assertEqual(hist_final[1]["watchedAt"], 2000)
 
+    def test_cinema_anime_scope_isolation(self) -> None:
+        cinema_snap = _sample_snapshot(550, "550-movie-fight-club", "Fight Club", "movie", ["Drama"], 139)
+        anime_snap = _sample_snapshot(154587, "anime-154587", "Frieren", "tv", ["Fantasy"], 24)
+
+        # Save library, history, watched, and custom lists in both scopes
+        self.client.post("/library", headers=self.alice_headers, json={"slug": cinema_snap["slug"], "snapshot": cinema_snap})
+        self.client.post("/library", headers=self.alice_headers, json={"slug": anime_snap["slug"], "snapshot": anime_snap})
+        self.client.post("/history/marker", headers=self.alice_headers, json={"slug": cinema_snap["slug"], "snapshot": cinema_snap, "season": 0, "episode": 0, "marker": 300})
+        self.client.post("/history/marker", headers=self.alice_headers, json={"slug": anime_snap["slug"], "snapshot": anime_snap, "season": 1, "episode": 2, "marker": 420})
+        self.client.post("/watched", headers=self.alice_headers, json={"slug": cinema_snap["slug"], "season": 0, "episode": 0, "durationMinutes": 139})
+        self.client.post("/watched", headers=self.alice_headers, json={"slug": anime_snap["slug"], "season": 1, "episode": 1, "durationMinutes": 24})
+        c_list = self.client.post("/lists", headers=self.alice_headers, json={"name": "Cinema Favs", "scope": "cinema"}).json()
+        a_list = self.client.post("/lists", headers=self.alice_headers, json={"name": "Anime Favs", "scope": "anime"}).json()
+        self.client.post(f"/lists/{c_list['id']}/items", headers=self.alice_headers, json={"slug": cinema_snap["slug"], "snapshot": cinema_snap})
+        self.client.post(f"/lists/{a_list['id']}/items", headers=self.alice_headers, json={"slug": anime_snap["slug"], "snapshot": anime_snap})
+
+        # Verify cinema scope returns ONLY cinema data
+        self.assertEqual([x["slug"] for x in self.client.get("/library?scope=cinema", headers=self.alice_headers).json()], [cinema_snap["slug"]])
+        self.assertEqual([x["slug"] for x in self.client.get("/history?scope=cinema", headers=self.alice_headers).json()], [cinema_snap["slug"]])
+        self.assertEqual([x["name"] for x in self.client.get("/lists?scope=cinema", headers=self.alice_headers).json()], ["Cinema Favs"])
+        c_stats = self.client.get("/profile/stats?scope=cinema", headers=self.alice_headers).json()
+        self.assertEqual(c_stats["savedCount"], 1)
+        self.assertEqual(c_stats["listsCount"], 1)
+        self.assertEqual(c_stats["moviesWatched"], 1)
+        self.assertEqual(c_stats["episodesWatched"], 0)
+
+        # Verify anime scope returns ONLY anime data
+        self.assertEqual([x["slug"] for x in self.client.get("/library?scope=anime", headers=self.alice_headers).json()], [anime_snap["slug"]])
+        self.assertEqual([x["slug"] for x in self.client.get("/history?scope=anime", headers=self.alice_headers).json()], [anime_snap["slug"]])
+        self.assertEqual([x["name"] for x in self.client.get("/lists?scope=anime", headers=self.alice_headers).json()], ["Anime Favs"])
+        a_stats = self.client.get("/profile/stats?scope=anime", headers=self.alice_headers).json()
+        self.assertEqual(a_stats["savedCount"], 1)
+        self.assertEqual(a_stats["listsCount"], 1)
+        self.assertEqual(a_stats["moviesWatched"], 0)
+        self.assertEqual(a_stats["episodesWatched"], 1)
+
+        # Clearing anime data MUST NOT affect cinema data
+        self.assertEqual(self.client.delete("/library/me?scope=anime", headers=self.alice_headers).status_code, 204)
+        self.assertEqual(self.client.delete("/history/me?scope=anime", headers=self.alice_headers).status_code, 204)
+        self.assertEqual(self.client.delete("/watched/me?scope=anime", headers=self.alice_headers).status_code, 204)
+        self.assertEqual(self.client.delete("/lists/me?scope=anime", headers=self.alice_headers).status_code, 204)
+
+        self.assertEqual(self.client.get("/library?scope=anime", headers=self.alice_headers).json(), [])
+        self.assertEqual(self.client.get("/history?scope=anime", headers=self.alice_headers).json(), [])
+        self.assertEqual(self.client.get("/lists?scope=anime", headers=self.alice_headers).json(), [])
+        # Cinema data stays 100% intact!
+        self.assertEqual([x["slug"] for x in self.client.get("/library?scope=cinema", headers=self.alice_headers).json()], [cinema_snap["slug"]])
+        self.assertEqual([x["slug"] for x in self.client.get("/history?scope=cinema", headers=self.alice_headers).json()], [cinema_snap["slug"]])
+        self.assertEqual([x["name"] for x in self.client.get("/lists?scope=cinema", headers=self.alice_headers).json()], ["Cinema Favs"])
+
 
 if __name__ == "__main__":
     unittest.main()

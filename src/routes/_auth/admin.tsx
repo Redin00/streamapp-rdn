@@ -176,8 +176,13 @@ function AdminPage() {
     const form = event.currentTarget;
     const vixsrcDomain = (form.elements.namedItem("vixsrcDomain") as HTMLInputElement).value;
     const bingeapiDomain = (form.elements.namedItem("bingeapiDomain") as HTMLInputElement).value;
+    const anipmDomain = (form.elements.namedItem("anipmDomain") as HTMLInputElement).value;
+    const animeunityDomain = (form.elements.namedItem("animeunityDomain") as HTMLInputElement)
+      .value;
+    const animeworldDomain = (form.elements.namedItem("animeworldDomain") as HTMLInputElement)
+      .value;
     const result = await updateDomainSettings({
-      data: { vixsrcDomain, bingeapiDomain },
+      data: { vixsrcDomain, bingeapiDomain, anipmDomain, animeunityDomain, animeworldDomain },
     });
     if (!result.ok) {
       setError(result.message ?? t("misc_error"));
@@ -185,6 +190,7 @@ function AdminPage() {
     }
     await queryClient.invalidateQueries({ queryKey: domainSettingsQuery.queryKey });
     await queryClient.invalidateQueries({ queryKey: ["player-config"] });
+    await queryClient.invalidateQueries({ queryKey: ["anime-config"] });
     setError(null);
     setRedirectMessage({
       type: "success",
@@ -387,6 +393,45 @@ function AdminPage() {
               className="font-mono max-w-md"
             />
             <p className="text-xs text-muted-foreground">{t("admin_bingeapiDomainHint")}</p>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="admin-anipmDomain">{t("admin_anipmDomain")}</Label>
+            <Input
+              key={`anipm-${(domainSettings as DomainSettings).anipmDomain ?? "ani.pm"}`}
+              id="admin-anipmDomain"
+              name="anipmDomain"
+              defaultValue={(domainSettings as DomainSettings).anipmDomain ?? "ani.pm"}
+              placeholder="ani.pm"
+              className="font-mono max-w-md"
+            />
+            <p className="text-xs text-muted-foreground">{t("admin_anipmDomainHint")}</p>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="admin-animeunityDomain">{t("admin_animeunityDomain")}</Label>
+            <Input
+              key={`animeunity-${(domainSettings as DomainSettings).animeunityDomain ?? ""}`}
+              id="admin-animeunityDomain"
+              name="animeunityDomain"
+              defaultValue={(domainSettings as DomainSettings).animeunityDomain ?? ""}
+              placeholder="animeunity.cv"
+              className="font-mono max-w-md"
+            />
+            <p className="text-xs text-muted-foreground">{t("admin_animeunityDomainHint")}</p>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="admin-animeworldDomain">{t("admin_animeworldDomain")}</Label>
+            <Input
+              key={`animeworld-${(domainSettings as DomainSettings).animeworldDomain ?? ""}`}
+              id="admin-animeworldDomain"
+              name="animeworldDomain"
+              defaultValue={(domainSettings as DomainSettings).animeworldDomain ?? ""}
+              placeholder="www.animeworld.ac"
+              className="font-mono max-w-md"
+            />
+            <p className="text-xs text-muted-foreground">{t("admin_animeworldDomainHint")}</p>
           </div>
 
           {redirectMessage ? (

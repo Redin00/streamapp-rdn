@@ -14,10 +14,19 @@ import { DEFAULT_LOCALE } from "../lib/i18n";
 import { useTranslation } from "../lib/i18n-hook";
 import { LanguageProvider } from "../lib/i18n-provider";
 import { getInitialLocale } from "../lib/locale.functions";
+import { DEFAULT_SITE_THEME, type SiteTheme, getInitialTheme } from "../lib/theme.functions";
+import { ThemeProvider, useSiteTheme } from "../lib/theme-provider";
 
 const localeQuery = queryOptions({
   queryKey: ["locale"],
   queryFn: () => getInitialLocale(),
+  staleTime: Infinity,
+  gcTime: Infinity,
+});
+
+const themeQuery = queryOptions({
+  queryKey: ["site-theme"],
+  queryFn: () => getInitialTheme(),
   staleTime: Infinity,
   gcTime: Infinity,
 });
@@ -87,11 +96,14 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  beforeLoad: async ({ context }) => {
-    const initialLocale = await context.queryClient
-      .ensureQueryData(localeQuery)
-      .catch(() => DEFAULT_LOCALE);
-    return { initialLocale };
+  beforeLoad: async ({ context, location }) => {
+    const [initialLocale, cookieTheme] = await Promise.all([
+      context.queryClient.ensureQueryData(localeQuery).catch(() => DEFAULT_LOCALE),
+      context.queryClient.ensureQueryData(themeQuery).catch(() => DEFAULT_SITE_THEME),
+    ]);
+    const isAnimePath = location.pathname === "/anime" || location.pathname.startsWith("/anime/");
+    const initialTheme: SiteTheme = isAnimePath ? "anime" : cookieTheme;
+    return { initialLocale, initialTheme };
   },
   head: () => ({
     meta: [
@@ -135,15 +147,20 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   errorComponent: ErrorComponent,
 });
 
-function RootShell({ children }: { children: ReactNode }) {
-  const ctx = Route.useRouteContext() as { initialLocale?: typeof DEFAULT_LOCALE } | undefined;
-  const initialLocale = ctx?.initialLocale ?? DEFAULT_LOCALE;
+function ThemedHtmlShell({
+  initialLocale,
+  children,
+}: {
+  initialLocale: typeof DEFAULT_LOCALE;
+  children: ReactNode;
+}) {
+  const { isAnimeTheme } = useSiteTheme();
   return (
-    <html lang={initialLocale}>
+    <html lang={initialLocale} className={isAnimeTheme ? "anime-theme" : undefined}>
       <head>
         <HeadContent />
       </head>
-      <body>
+      <body className={isAnimeTheme ? "anime-ambient-bg" : undefined}>
         <LanguageProvider initialLocale={initialLocale}>{children}</LanguageProvider>
         <Scripts />
       </body>
@@ -151,8 +168,21 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function RootShell({ children }: { children: ReactNode }) {
+  const ctx = Route.useRouteContext() as
+    { initialLocale?: typeof DEFAULT_LOCALE; initialTheme?: SiteTheme } | undefined;
+  const initialLocale = ctx?.initialLocale ?? DEFAULT_LOCALE;
+  const initialTheme = ctx?.initialTheme ?? DEFAULT_SITE_THEME;
+  return (
+    <ThemeProvider initialTheme={initialTheme}>
+      <ThemedHtmlShell initialLocale={initialLocale}>{children}</ThemedHtmlShell>
+    </ThemeProvider>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const { isAnimeTheme } = useSiteTheme();
 
   useEffect(() => {
     if (import.meta.env.PROD) return;
@@ -177,7 +207,11 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <div className="min-h-screen bg-background text-foreground">
+      <div
+        className={`min-h-screen text-foreground ${
+          isAnimeTheme ? "anime-theme anime-ambient-bg" : "bg-background"
+        }`}
+      >
         <Outlet />
       </div>
     </QueryClientProvider>
