@@ -39,10 +39,6 @@ const BROWSER_META: Record<BrowserType, { name: string; installUrl: string; stor
     },
   };
 
-export function useAdBlockPrompt(info: { browser: BrowserType; adblockActive: boolean }) {
-  return { info, shouldShow: !info.adblockActive };
-}
-
 export function AdBlockPrompt({ browser }: { browser: BrowserType }) {
   const meta = BROWSER_META[browser];
   const { t } = useTranslation();

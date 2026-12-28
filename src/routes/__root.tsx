@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
@@ -14,7 +15,12 @@ import { DEFAULT_LOCALE } from "../lib/i18n";
 import { useTranslation } from "../lib/i18n-hook";
 import { LanguageProvider } from "../lib/i18n-provider";
 import { getInitialLocale } from "../lib/locale.functions";
-import { DEFAULT_SITE_THEME, type SiteTheme, getInitialTheme } from "../lib/theme.functions";
+import {
+  DEFAULT_SITE_THEME,
+  type SiteTheme,
+  getInitialTheme,
+  resolveThemeForPath,
+} from "../lib/theme.functions";
 import { ThemeProvider, useSiteTheme } from "../lib/theme-provider";
 
 const localeQuery = queryOptions({
@@ -101,8 +107,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       context.queryClient.ensureQueryData(localeQuery).catch(() => DEFAULT_LOCALE),
       context.queryClient.ensureQueryData(themeQuery).catch(() => DEFAULT_SITE_THEME),
     ]);
-    const isAnimePath = location.pathname === "/anime" || location.pathname.startsWith("/anime/");
-    const initialTheme: SiteTheme = isAnimePath ? "anime" : cookieTheme;
+    const initialTheme: SiteTheme = resolveThemeForPath(location.pathname, cookieTheme);
+    if (initialTheme !== cookieTheme) {
+      context.queryClient.setQueryData(themeQuery.queryKey, initialTheme);
+    }
     return { initialLocale, initialTheme };
   },
   head: () => ({
@@ -171,10 +179,11 @@ function ThemedHtmlShell({
 function RootShell({ children }: { children: ReactNode }) {
   const ctx = Route.useRouteContext() as
     { initialLocale?: typeof DEFAULT_LOCALE; initialTheme?: SiteTheme } | undefined;
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const initialLocale = ctx?.initialLocale ?? DEFAULT_LOCALE;
   const initialTheme = ctx?.initialTheme ?? DEFAULT_SITE_THEME;
   return (
-    <ThemeProvider initialTheme={initialTheme}>
+    <ThemeProvider initialTheme={initialTheme} pathname={pathname}>
       <ThemedHtmlShell initialLocale={initialLocale}>{children}</ThemedHtmlShell>
     </ThemeProvider>
   );
@@ -182,7 +191,11 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-  const { isAnimeTheme } = useSiteTheme();
+  const { theme, isAnimeTheme } = useSiteTheme();
+
+  useEffect(() => {
+    queryClient.setQueryData(themeQuery.queryKey, theme);
+  }, [queryClient, theme]);
 
   useEffect(() => {
     if (import.meta.env.PROD) return;

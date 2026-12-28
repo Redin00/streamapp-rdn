@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useQueryClient, useSuspenseQuery, queryOptions } from "@tanstack/react-query";
 import { useTranslation } from "@/lib/i18n-hook";
 import { TitleCard } from "@/components/TitleCard";
-import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
+import { AdBlockPrompt } from "@/components/AdBlockPrompt";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -98,8 +98,7 @@ function StatCard({
 function Dashboard() {
   const { t, locale } = useTranslation();
   const queryClient = useQueryClient();
-  const { browser, adblockActive } = useBrowserInfo();
-  const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
+  const { browser } = useBrowserInfo();
   const [dismissBusy, setDismissBusy] = useState<string | null>(null);
   const [clearProgressOpen, setClearProgressOpen] = useState(false);
   const [clearingProgress, setClearingProgress] = useState(false);
@@ -167,7 +166,7 @@ function Dashboard() {
 
   return (
     <div className="min-w-0 space-y-8 md:space-y-12">
-      {adBlockPrompt.shouldShow ? <AdBlockPrompt browser={adBlockPrompt.info.browser} /> : null}
+      <AdBlockPrompt browser={browser} />
 
       {hero ? (
         <section className="relative flex min-h-[260px] items-end overflow-hidden rounded-2xl border border-border md:min-h-[340px]">

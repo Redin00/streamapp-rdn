@@ -11,6 +11,7 @@ import { getProfiles, login } from "@/lib/auth.functions";
 import { historyQuery, libraryQuery, viewerQuery } from "@/lib/auth/queries";
 import type { Profile } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
+import { useSiteTheme } from "@/lib/theme-provider";
 
 function safeNext(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -35,6 +36,7 @@ function LoginPage() {
   const queryClient = useQueryClient();
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: () => getProfiles() });
   const { t } = useTranslation();
+  const { isAnimeTheme } = useSiteTheme();
 
   const [selected, setSelected] = useState<Profile | null>(null);
   const [password, setPassword] = useState("");
@@ -88,7 +90,7 @@ function LoginPage() {
     queryClient.removeQueries({ queryKey: libraryQuery.queryKey });
     queryClient.removeQueries({ queryKey: historyQuery.queryKey });
     queryClient.removeQueries({ queryKey: ["profiles"] });
-    router.history.push(next ?? "/");
+    router.history.push(next ?? (isAnimeTheme ? "/anime" : "/"));
   }
 
   return (

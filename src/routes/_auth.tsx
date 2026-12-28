@@ -1,13 +1,5 @@
-import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  createFileRoute,
-  Link,
-  Outlet,
-  redirect,
-  useLocation,
-  useNavigate,
-} from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, redirect, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Sparkles } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n-hook";
@@ -18,10 +10,18 @@ import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { viewerQuery } from "@/lib/auth/queries";
 
 export const Route = createFileRoute("/_auth")({
-  beforeLoad: async ({ context }) => {
+  beforeLoad: async ({ context, location }) => {
     const viewer = await context.queryClient.ensureQueryData(viewerQuery).catch(() => null);
     if (!viewer) {
-      throw redirect({ to: "/login", replace: true });
+      const nextTarget =
+        location.pathname && location.pathname !== "/"
+          ? `${location.pathname}${location.searchStr ?? ""}`
+          : undefined;
+      throw redirect({
+        to: "/login",
+        ...(nextTarget ? { search: { next: nextTarget } } : {}),
+        replace: true,
+      });
     }
     return { viewer };
   },
@@ -46,25 +46,9 @@ const ANIME_NAV = [
 function AuthLayout() {
   const { viewer } = Route.useRouteContext();
   const { t } = useTranslation();
-  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { isAnimeTheme, setTheme } = useSiteTheme();
-
-  const prevPathRef = useRef(location.pathname);
-
-  // Only activate Anime theme when transitioning FROM a non-anime route INTO /anime*,
-  // so clicking "← Film & Serie" while still on /anime never snaps back to Anime mode.
-  useEffect(() => {
-    const prev = prevPathRef.current;
-    prevPathRef.current = location.pathname;
-    const wasAnime = prev === "/anime" || prev.startsWith("/anime/");
-    const isAnime = location.pathname === "/anime" || location.pathname.startsWith("/anime/");
-    if (isAnime && !wasAnime && !isAnimeTheme) {
-      setTheme("anime");
-      queryClient.setQueryData(["site-theme"], "anime");
-    }
-  }, [location.pathname, isAnimeTheme, setTheme, queryClient]);
 
   const isAnimeMode = isAnimeTheme;
   const navItems = isAnimeMode ? ANIME_NAV : CINEMA_NAV;

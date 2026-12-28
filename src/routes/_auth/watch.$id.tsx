@@ -21,7 +21,7 @@ import {
 import { z } from "zod";
 
 import { HlsPlayer, type HlsPlayerHandle } from "@/components/HlsPlayer";
-import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
+import { AdBlockPrompt } from "@/components/AdBlockPrompt";
 import {
   type BingeClockSnapshot,
   DEFAULT_EXP_AUDIO_OFFSET,
@@ -222,8 +222,7 @@ function WatchPage() {
   const [hlsFailed, setHlsFailed] = useState(false);
   useEffect(() => setHlsFailed(false), [id, s, e]);
 
-  const { browser: detectedBrowser, adblockActive, isIos } = useBrowserInfo();
-  const adBlockPrompt = useAdBlockPrompt({ browser: detectedBrowser, adblockActive });
+  const { browser: detectedBrowser, isIos } = useBrowserInfo();
 
   // Default audio language automatically follows the site's selected language (it/en)
   const siteLang = locale === "en" ? "en" : "it";
@@ -3264,6 +3263,8 @@ function WatchPage() {
         onSendChat={party.sendChat}
       />
 
+      {selectedProvider === "vixsrc" ? <AdBlockPrompt browser={detectedBrowser} /> : null}
+
       {playlistUrl && !hlsFailed ? (
         <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
           <HlsPlayer
@@ -3394,9 +3395,6 @@ function WatchPage() {
         <div className="space-y-2">
           {showFallbackNotice ? (
             <p className="text-xs text-muted-foreground">{t("watch_unavailable")}</p>
-          ) : null}
-          {selectedProvider === "vixsrc" && adBlockPrompt.shouldShow ? (
-            <AdBlockPrompt browser={adBlockPrompt.info.browser} />
           ) : null}
           <div
             ref={playerContainerRef}

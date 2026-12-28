@@ -20,11 +20,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
-import { AdBlockPrompt, useAdBlockPrompt } from "@/components/AdBlockPrompt";
 import { HlsPlayer } from "@/components/HlsPlayer";
 import { ScrollableRow } from "@/components/ScrollableRow";
 import { Button } from "@/components/ui/button";
-import { useBrowserInfo } from "@/hooks/use-browser-info";
 import { getAnimeConfig, getAnimeSeries, resolveAnimeItaStream } from "@/lib/anime.functions";
 import {
   type AnimeAudioLang,
@@ -171,8 +169,6 @@ function AnimeWatchPlayer({
   const { t, locale } = useTranslation();
   const navigate = useNavigate({ from: "/anime/watch/$id" });
   const queryClient = useQueryClient();
-  const { browser, adblockActive } = useBrowserInfo();
-  const adBlockPrompt = useAdBlockPrompt({ browser, adblockActive });
 
   const { data: config } = useSuspenseQuery(animeConfigQuery);
   const { data: anime } = useSuspenseQuery(animeSeriesWatchQuery(anilistId, locale));
@@ -869,10 +865,6 @@ function AnimeWatchPlayer({
           </Button>
         </div>
       </div>
-
-      {adBlockPrompt.shouldShow && !isDirectItaPlayback ? (
-        <AdBlockPrompt browser={browser} />
-      ) : null}
 
       <div
         ref={playerShellRef}
