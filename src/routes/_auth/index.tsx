@@ -1,8 +1,27 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Film, Tv, Star, Library, Play, X, Info, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { useQueryClient, useSuspenseQuery, queryOptions } from "@tanstack/react-query";
+import {
+  Award,
+  CalendarClock,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Compass,
+  Film,
+  Flame,
+  Info,
+  Library,
+  Play,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  Tv,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useTranslation } from "@/lib/i18n-hook";
+import { ScrollableRow } from "@/components/ScrollableRow";
 import { TitleCard } from "@/components/TitleCard";
 import { AdBlockPrompt } from "@/components/AdBlockPrompt";
 import {
@@ -15,8 +34,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useBrowserInfo } from "@/hooks/use-browser-info";
-import { historyQuery, profileStatsQuery, scopedHistoryQuery } from "@/lib/auth/queries";
+import {
+  historyQuery,
+  profileStatsQuery,
+  scopedHistoryQuery,
+  upcomingQuery,
+} from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
 import { isAnimeSlug } from "@/lib/anime/types";
 import {
@@ -25,7 +50,13 @@ import {
   formatWatchPosition,
   removeWatchMarker,
 } from "@/lib/library.functions";
-import { getLatest, getSourceStatus, getStats, getTrending } from "@/lib/streaming.functions";
+import {
+  getLatest,
+  getSourceStatus,
+  getStats,
+  getTopRated,
+  getTrending,
+} from "@/lib/streaming.functions";
 
 const statsQuery = queryOptions({
   queryKey: ["stats"],
@@ -41,10 +72,38 @@ const latestQuery = (lang: "it" | "en") =>
     queryKey: ["latest", lang],
     queryFn: () => getLatest({ data: { lang } }),
   });
+const topRatedQuery = (lang: "it" | "en") =>
+  queryOptions({
+    queryKey: ["top-rated", lang, "all"],
+    queryFn: () => getTopRated({ data: { lang, type: "all" } }),
+    staleTime: 10 * 60_000,
+  });
 const statusQuery = queryOptions({
   queryKey: ["source-status"],
   queryFn: () => getSourceStatus(),
 });
+
+const QUICK_GENRES_IT = [
+  "Azione",
+  "Fantascienza",
+  "Thriller",
+  "Commedia",
+  "Dramma",
+  "Avventura",
+  "Animazione",
+  "Horror",
+] as const;
+
+const QUICK_GENRES_EN = [
+  "Action",
+  "Science Fiction",
+  "Thriller",
+  "Comedy",
+  "Drama",
+  "Adventure",
+  "Animation",
+  "Horror",
+] as const;
 
 export const Route = createFileRoute("/_auth/")({
   head: () => ({
@@ -68,6 +127,7 @@ export const Route = createFileRoute("/_auth/")({
       context.queryClient.ensureQueryData(statsQuery),
       context.queryClient.ensureQueryData(trendingQuery(lang)),
       context.queryClient.ensureQueryData(latestQuery(lang)),
+      context.queryClient.ensureQueryData(topRatedQuery(lang)),
       context.queryClient.ensureQueryData(statusQuery),
       context.queryClient.ensureQueryData(scopedHistoryQuery("cinema")),
     ]);
@@ -85,12 +145,18 @@ function StatCard({
   icon: typeof Film;
 }) {
   return (
-    <div className="rounded-xl border border-border bg-card p-5">
-      <div className="flex items-center justify-between">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
-        <Icon className="size-4 text-primary" />
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card/90 px-3 py-3 transition-colors hover:border-primary/40 sm:gap-3 sm:px-4 sm:py-3.5">
+      <div className="min-w-0">
+        <p className="truncate text-[10px] font-medium uppercase tracking-wider text-muted-foreground sm:text-[11px] sm:tracking-widest">
+          {label}
+        </p>
+        <p className="mt-0.5 font-display text-xl font-semibold tabular-nums text-card-foreground sm:mt-1 sm:text-2xl">
+          {value}
+        </p>
       </div>
-      <p className="mt-3 font-display text-3xl font-semibold text-card-foreground">{value}</p>
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary sm:size-9">
+        <Icon className="size-4" />
+      </span>
     </div>
   );
 }
@@ -102,13 +168,28 @@ function Dashboard() {
   const [dismissBusy, setDismissBusy] = useState<string | null>(null);
   const [clearProgressOpen, setClearProgressOpen] = useState(false);
   const [clearingProgress, setClearingProgress] = useState(false);
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
 
   const { data: stats } = useSuspenseQuery(statsQuery);
   const { data: trending } = useSuspenseQuery(trendingQuery(locale));
   const { data: latest } = useSuspenseQuery(latestQuery(locale));
+  const { data: topRated } = useSuspenseQuery(topRatedQuery(locale));
   const { data: status } = useSuspenseQuery(statusQuery);
   const { data: history } = useSuspenseQuery(scopedHistoryQuery("cinema"));
-  const hero = trending[0];
+  const { data: upcoming } = useQuery(upcomingQuery(locale));
+
+  const spotlightItems = useMemo(() => trending.slice(0, 5), [trending]);
+  const safeHeroIndex = spotlightItems.length > 0 ? heroIndex % spotlightItems.length : 0;
+  const hero = spotlightItems[safeHeroIndex];
+
+  useEffect(() => {
+    if (spotlightItems.length <= 1 || heroPaused) return;
+    const timer = window.setInterval(() => {
+      setHeroIndex((prev) => (prev + 1) % spotlightItems.length);
+    }, 9000);
+    return () => window.clearInterval(timer);
+  }, [spotlightItems.length, heroPaused]);
 
   const continueWatching = useMemo(() => {
     const items: WatchEntry[] = [];
@@ -123,6 +204,10 @@ function Dashboard() {
     }
     return items;
   }, [history]);
+
+  const upcomingPreview = useMemo(() => (upcoming ?? []).slice(0, 6), [upcoming]);
+  const quickGenres = locale === "en" ? QUICK_GENRES_EN : QUICK_GENRES_IT;
+  const numberFmt = locale === "it" ? "it-IT" : "en-US";
 
   async function dismissContinue(entry: WatchEntry) {
     const key = `${entry.slug}:${entry.season}:${entry.episode}`;
@@ -164,45 +249,211 @@ function Dashboard() {
     }
   }
 
+  function formatCountdown(daysUntil: number) {
+    if (daysUntil <= 0) return t("upcoming_today");
+    if (daysUntil === 1) return t("upcoming_tomorrow");
+    return t("upcoming_inDays", { days: daysUntil });
+  }
+
   return (
-    <div className="min-w-0 space-y-8 md:space-y-12">
+    <div className="min-w-0 space-y-8 md:space-y-10">
       <AdBlockPrompt browser={browser} />
 
       {hero ? (
-        <section className="relative flex min-h-[260px] items-end overflow-hidden rounded-2xl border border-border md:min-h-[340px]">
-          <img
-            src={hero.backdropUrl}
-            alt={`${hero.name} artwork`}
-            className="absolute inset-0 size-full object-cover"
-          />
-          <div className="absolute inset-0 bg-hero-fade" />
-          <div className="relative z-10 w-full min-w-0 space-y-2.5 p-4 md:space-y-3 md:p-6">
-            <p className="text-xs uppercase tracking-[0.3em] text-primary">
-              {t("dashboard_trending")}
-            </p>
-            <h1 className="max-w-xl break-words font-display text-2xl font-semibold text-foreground sm:text-3xl md:text-4xl">
-              {hero.name}
-            </h1>
-            <p className="max-w-lg text-xs text-muted-foreground sm:text-sm">
-              {[
-                hero.year || null,
-                ...hero.genres,
-                hero.type === "tv" ? t("dashboard_series") : t("dashboard_films"),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-            <Link
-              to="/title/$id"
-              params={{ id: hero.slug }}
-              search={{ from: "/" }}
-              className="inline-flex rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-            >
-              {t("dashboard_viewAll")}
-            </Link>
+        <section
+          onMouseEnter={() => setHeroPaused(true)}
+          onMouseLeave={() => setHeroPaused(false)}
+          className="relative overflow-hidden rounded-2xl border border-primary/25 bg-card shadow-[0_24px_60px_-28px_rgba(99,102,241,0.35)]"
+        >
+          <div className="pointer-events-none absolute inset-0 overflow-hidden">
+            {hero.backdropUrl ? (
+              <img
+                key={hero.slug}
+                src={hero.backdropUrl}
+                alt={`${hero.name} artwork`}
+                className="h-full w-full object-cover opacity-50 transition-opacity duration-500"
+              />
+            ) : null}
+            <div className="absolute inset-0 bg-gradient-to-r from-background via-background/85 to-background/35" />
+            <div className="absolute inset-0 bg-hero-fade" />
+            <div className="absolute -right-24 -top-24 size-72 rounded-full bg-primary/15 blur-3xl" />
+          </div>
+
+          <div className="relative grid gap-4 p-4 sm:gap-6 sm:p-7 md:grid-cols-[1fr_200px] md:items-end lg:grid-cols-[1fr_225px] lg:p-10">
+            <div className="min-w-0 space-y-3 sm:space-y-4">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary/15 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-primary backdrop-blur sm:px-3 sm:py-1 sm:text-xs">
+                  <Sparkles className="size-3 sm:size-3.5" />
+                  {t("dashboard_spotlight")}
+                </span>
+                <span className="rounded-full border border-border/80 bg-secondary/80 px-2 py-0.5 text-[11px] font-semibold text-foreground/90 sm:px-2.5 sm:text-xs">
+                  {hero.type === "tv" ? t("dashboard_series") : t("dashboard_films")}
+                </span>
+                {hero.year > 0 ? (
+                  <span className="rounded-full bg-secondary/80 px-2 py-0.5 text-[11px] text-muted-foreground sm:px-2.5 sm:text-xs">
+                    {hero.year}
+                  </span>
+                ) : null}
+                {hero.score > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-secondary/80 px-2 py-0.5 text-[11px] font-semibold text-primary sm:px-2.5 sm:text-xs">
+                    <Star className="size-3 fill-current" />
+                    {hero.score.toFixed(1)}
+                  </span>
+                ) : null}
+                {hero.itaAvailable ? (
+                  <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 sm:px-2.5 sm:text-xs">
+                    {t("dashboard_itaBadge")}
+                  </span>
+                ) : null}
+              </div>
+
+              <h1 className="max-w-2xl break-words font-display text-2xl font-bold tracking-tight text-foreground sm:text-4xl lg:text-5xl">
+                {hero.name}
+              </h1>
+
+              {hero.genres.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {hero.genres.slice(0, 4).map((genre) => (
+                    <Link
+                      key={genre}
+                      to="/browse"
+                      search={{ genre }}
+                      className="rounded-md border border-border/80 bg-secondary/60 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground sm:px-2.5 sm:text-xs"
+                    >
+                      {genre}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+
+              {hero.plot ? (
+                <p className="line-clamp-2 max-w-2xl text-xs leading-relaxed text-muted-foreground sm:line-clamp-3 sm:text-base">
+                  {hero.plot}
+                </p>
+              ) : null}
+
+              <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                  <Button
+                    asChild
+                    className="h-10 flex-1 gap-2 px-4 text-sm shadow-[0_0_24px_-6px_rgba(99,102,241,0.8)] sm:h-11 sm:flex-initial sm:px-6"
+                  >
+                    <Link to="/watch/$id" params={{ id: hero.slug }} search={{ from: "/" }}>
+                      <Play className="size-4 fill-current" />
+                      {t("dashboard_watchNow")}
+                    </Link>
+                  </Button>
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="h-10 flex-1 gap-2 bg-background/60 px-4 text-sm backdrop-blur sm:h-11 sm:flex-initial sm:px-6"
+                  >
+                    <Link to="/title/$id" params={{ id: hero.slug }} search={{ from: "/" }}>
+                      <Info className="size-4" />
+                      {t("dashboard_details")}
+                    </Link>
+                  </Button>
+                </div>
+
+                {spotlightItems.length > 1 ? (
+                  <div className="flex items-center justify-center gap-2 sm:justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeroIndex(
+                          (prev) => (prev - 1 + spotlightItems.length) % spotlightItems.length,
+                        )
+                      }
+                      aria-label={t("dashboard_prevSlide")}
+                      className="flex size-9 items-center justify-center rounded-full border border-border/80 bg-background/70 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:text-primary sm:size-8"
+                    >
+                      <ChevronLeft className="size-4" />
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {spotlightItems.map((item, idx) => (
+                        <button
+                          key={item.slug}
+                          type="button"
+                          onClick={() => setHeroIndex(idx)}
+                          aria-label={item.name}
+                          aria-current={idx === safeHeroIndex ? "true" : undefined}
+                          className={`h-2 rounded-full transition-all sm:h-1.5 ${
+                            idx === safeHeroIndex
+                              ? "w-6 bg-primary"
+                              : "w-2 bg-muted-foreground/40 hover:bg-muted-foreground/80 sm:w-1.5"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setHeroIndex((prev) => (prev + 1) % spotlightItems.length)}
+                      aria-label={t("dashboard_nextSlide")}
+                      className="flex size-9 items-center justify-center rounded-full border border-border/80 bg-background/70 text-foreground backdrop-blur transition-colors hover:border-primary/60 hover:text-primary sm:size-8"
+                    >
+                      <ChevronRight className="size-4" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {hero.posterUrl ? (
+              <Link
+                to="/title/$id"
+                params={{ id: hero.slug }}
+                search={{ from: "/" }}
+                className="group hidden overflow-hidden rounded-xl border border-border/80 bg-card shadow-2xl transition-transform duration-300 hover:-translate-y-1 hover:border-primary/60 md:block"
+              >
+                <img
+                  src={hero.posterUrl}
+                  alt={`${hero.name} poster`}
+                  className="aspect-[2/3] w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                />
+              </Link>
+            ) : null}
           </div>
         </section>
       ) : null}
+
+      {/* Quick actions & genre shortcuts */}
+      <section aria-label={t("browse_genre")}>
+        <ScrollableRow>
+          <Link
+            to="/browse"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-primary/40 bg-primary/10 px-3.5 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20"
+          >
+            <Compass className="size-3.5" />
+            {t("dashboard_quickExplore")}
+          </Link>
+          <Link
+            to="/search"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:text-primary"
+          >
+            <Search className="size-3.5" />
+            {t("dashboard_quickSearch")}
+          </Link>
+          <Link
+            to="/library"
+            search={{ tab: "upcoming" }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:text-primary"
+          >
+            <CalendarClock className="size-3.5" />
+            {t("dashboard_quickUpcoming")}
+          </Link>
+          <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden="true" />
+          {quickGenres.map((genre) => (
+            <Link
+              key={genre}
+              to="/browse"
+              search={{ genre }}
+              className="shrink-0 rounded-full border border-border/80 bg-card/60 px-3.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-foreground"
+            >
+              {genre}
+            </Link>
+          ))}
+        </ScrollableRow>
+      </section>
 
       {continueWatching.length > 0 ? (
         <section className="space-y-4">
@@ -328,34 +579,145 @@ function Dashboard() {
         </section>
       ) : null}
 
-      <section className="grid gap-4 sm:grid-cols-2">
-        <StatCard label={t("dashboard_titles")} value={stats.totalTitles} icon={Library} />
-        <StatCard label={t("dashboard_films")} value={stats.movies} icon={Film} />
-        <StatCard label={t("dashboard_series")} value={stats.series} icon={Tv} />
+      {upcomingPreview.length > 0 ? (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex min-w-0 items-center gap-2 font-display text-lg font-semibold text-foreground sm:text-xl">
+              <CalendarClock className="size-5 shrink-0 text-primary" />
+              <span className="truncate">{t("dashboard_upcomingPreview")}</span>
+            </h2>
+            <Link
+              to="/library"
+              search={{ tab: "upcoming" }}
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {t("dashboard_viewAll")}
+              <ChevronRight className="size-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {upcomingPreview.map((item) => (
+              <Link
+                key={`${item.type}-${item.id}-${item.season}-${item.episode}`}
+                to="/title/$id"
+                params={{ id: item.slug }}
+                search={{ from: "/" }}
+                className="group flex items-center gap-3 overflow-hidden rounded-xl border border-border/80 bg-card p-2.5 transition-colors hover:border-primary/60"
+              >
+                <img
+                  src={item.posterUrl || item.backdropUrl}
+                  alt={item.name}
+                  loading="lazy"
+                  className="h-16 w-11 shrink-0 rounded-md object-cover"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                      {formatCountdown(item.daysUntil)}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">{item.airDate}</span>
+                  </div>
+                  <p className="truncate text-sm font-semibold text-card-foreground transition-colors group-hover:text-primary">
+                    {item.name}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {item.type === "tv" && item.season > 0
+                      ? `S${item.season} E${item.episode}${item.episodeName ? ` · ${item.episodeName}` : ""}`
+                      : t("titlecard_film")}
+                  </p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        <StatCard
+          label={t("dashboard_titles")}
+          value={stats.totalTitles.toLocaleString(numberFmt)}
+          icon={Library}
+        />
+        <StatCard
+          label={t("dashboard_films")}
+          value={stats.movies.toLocaleString(numberFmt)}
+          icon={Film}
+        />
+        <StatCard
+          label={t("dashboard_series")}
+          value={stats.series.toLocaleString(numberFmt)}
+          icon={Tv}
+        />
         <StatCard label={t("dashboard_avgScore")} value={stats.averageScore} icon={Star} />
       </section>
 
       <section className="space-y-4">
-        <h2 className="font-display text-xl font-semibold text-foreground">
-          {t("dashboard_trending")}
-        </h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {trending.slice(0, 5).map((t) => (
-            <TitleCard key={t.id} title={t} />
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex min-w-0 items-center gap-2 font-display text-lg font-semibold text-foreground sm:text-xl">
+            <Flame className="size-5 shrink-0 text-primary" />
+            <span className="truncate">{t("dashboard_trending")}</span>
+          </h2>
+          <Link
+            to="/browse"
+            search={{ sort: "popularity" }}
+            className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+          >
+            {t("dashboard_viewAll")}
+            <ChevronRight className="size-3.5" />
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5">
+          {trending.slice(0, 10).map((item, idx) => (
+            <TitleCard key={`${item.type}-${item.id}`} title={item} rank={idx + 1} />
           ))}
         </div>
       </section>
 
       <section className="space-y-4">
-        <h2 className="font-display text-xl font-semibold text-foreground">
-          {t("dashboard_recentlyAdded")}
-        </h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-          {latest.slice(0, 5).map((t) => (
-            <TitleCard key={t.id} title={t} />
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex min-w-0 items-center gap-2 font-display text-lg font-semibold text-foreground sm:text-xl">
+            <Clapperboard className="size-5 shrink-0 text-primary" />
+            <span className="truncate">{t("dashboard_nowPlaying")}</span>
+          </h2>
+          <Link
+            to="/browse"
+            search={{ sort: "newest" }}
+            className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+          >
+            {t("dashboard_viewAll")}
+            <ChevronRight className="size-3.5" />
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5">
+          {latest.slice(0, 10).map((item) => (
+            <TitleCard key={`${item.type}-${item.id}`} title={item} />
           ))}
         </div>
       </section>
+
+      {topRated.length > 0 ? (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex min-w-0 items-center gap-2 font-display text-lg font-semibold text-foreground sm:text-xl">
+              <Award className="size-5 shrink-0 text-primary" />
+              <span className="truncate">{t("dashboard_topRated")}</span>
+            </h2>
+            <Link
+              to="/browse"
+              search={{ sort: "rating" }}
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              {t("dashboard_viewAll")}
+              <ChevronRight className="size-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 md:grid-cols-4 lg:grid-cols-5">
+            {topRated.slice(0, 10).map((item, idx) => (
+              <TitleCard key={`${item.type}-${item.id}`} title={item} rank={idx + 1} />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {!status.live ? (
         <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">

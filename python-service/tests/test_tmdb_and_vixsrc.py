@@ -270,7 +270,7 @@ class TestTmdbAndVixsrc(unittest.TestCase):
         mock_tmdb_get.assert_called_with(
             "/movie/550",
             {
-                "append_to_response": "credits,videos,external_ids,recommendations,similar",
+                "append_to_response": "credits,videos,external_ids,recommendations,similar,release_dates,content_ratings",
                 "language": "en-US",
             },
         )
@@ -374,6 +374,166 @@ class TestTmdbAndVixsrc(unittest.TestCase):
                 orig_vixsrc,
                 bingeapi_domain=orig_bingeapi,
             )
+
+    def test_summary_includes_plot_and_ita_availability(self):
+        orig_movies = set(main._vixsrc_movies)
+        try:
+            main._vixsrc_movies = {550}
+            item = {
+                "id": 550,
+                "title": "Fight Club",
+                "overview": "Un impiegato insonne...",
+                "release_date": "1999-10-15",
+                "vote_average": 8.4,
+            }
+            summary = main.summary_from_tmdb(item, default_type="movie")
+            self.assertEqual(summary["plot"], "Un impiegato insonne...")
+            self.assertTrue(summary["itaAvailable"])
+
+            other = main.summary_from_tmdb({**item, "id": 999999}, default_type="movie")
+            self.assertFalse(other["itaAvailable"])
+        finally:
+            main._vixsrc_movies = orig_movies
+
+    @patch("main.tmdb_get")
+    def test_detail_rich_metadata_and_episode_stills(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = {
+            "season_number": 1,
+            "episodes": [
+                {
+                    "id": 101,
+                    "episode_number": 1,
+                    "name": "Pilot",
+                    "overview": "Intro",
+                    "runtime": 58,
+                    "still_path": "/still1.jpg",
+                    "air_date": "2008-01-20",
+                    "vote_average": 8.54,
+                }
+            ],
+        }
+        future_date = "2099-06-15"
+        tv_data = {
+            "id": 1396,
+            "name": "Breaking Bad",
+            "original_name": "Breaking Bad",
+            "tagline": "Change the equation.",
+            "first_air_date": "2008-01-20",
+            "vote_average": 8.9,
+            "overview": "Chemistry teacher...",
+            "status": "Returning Series",
+            "original_language": "en",
+            "origin_country": ["US"],
+            "networks": [{"name": "AMC"}],
+            "production_companies": [{"name": "Sony Pictures Television"}],
+            "number_of_seasons": 5,
+            "number_of_episodes": 62,
+            "next_episode_to_air": {
+                "season_number": 6,
+                "episode_number": 1,
+                "name": "Bonus",
+                "air_date": future_date,
+            },
+            "content_ratings": {
+                "results": [
+                    {"iso_3166_1": "US", "rating": "TV-MA"},
+                    {"iso_3166_1": "IT", "rating": "VM14"},
+                ]
+            },
+            "genres": [{"id": 18, "name": "Dramma"}],
+            "seasons": [{"season_number": 1, "name": "Stagione 1"}],
+            "credits": {"cast": []},
+            "videos": {
+                "results": [
+                    {"site": "YouTube", "type": "Teaser", "key": "teaser1", "name": "Teaser", "official": True},
+                    {"site": "YouTube", "type": "Trailer", "key": "trailer1", "name": "Official Trailer", "official": True},
+                ]
+            },
+        }
+        detail = main.detail_from_tmdb(tv_data, "tv", lang="it")
+        self.assertEqual(detail["tagline"], "Change the equation.")
+        self.assertEqual(detail["certification"], "VM14")
+        self.assertEqual(detail["studios"], ["AMC", "Sony Pictures Television"])
+        self.assertEqual(detail["originalLanguage"], "en")
+        self.assertEqual(detail["originCountries"], ["US"])
+        self.assertEqual(detail["episodesCount"], 62)
+        self.assertEqual(detail["tvStatus"], "Returning Series")
+        self.assertIsNotNone(detail["nextEpisodeToAir"])
+        self.assertEqual(detail["nextEpisodeToAir"]["season"], 6)
+        self.assertEqual(detail["trailerUrl"], "https://www.youtube.com/watch?v=trailer1")
+        self.assertEqual(len(detail["trailers"]), 2)
+        ep = detail["seasons"][0]["episodes"][0]
+        self.assertEqual(ep["stillUrl"], "https://image.tmdb.org/t/p/w500/still1.jpg")
+        self.assertEqual(ep["airDate"], "2008-01-20")
+        self.assertEqual(ep["score"], 8.5)
+
+    @patch("main.tmdb_get")
+    def test_top_rated_and_search_people_and_catalogue_filters(self, mock_tmdb_get):
+        def fake_tmdb(path, params):
+            if path == "/movie/top_rated":
+                return {
+                    "results": [
+                        {"id": 278, "title": "The Shawshank Redemption", "poster_path": "/p1.jpg", "release_date": "1994-09-23", "vote_average": 8.7}
+                    ]
+                }
+            if path == "/tv/top_rated":
+                return {
+                    "results": [
+                        {"id": 1396, "name": "Breaking Bad", "poster_path": "/p2.jpg", "first_air_date": "2008-01-20", "vote_average": 8.9}
+                    ]
+                }
+            if path == "/search/person":
+                return {
+                    "results": [
+                        {
+                            "id": 525,
+                            "name": "Christopher Nolan",
+                            "known_for_department": "Directing",
+                            "profile_path": "/nolan.jpg",
+                            "known_for": [{"title": "Inception"}, {"title": "Interstellar"}],
+                        }
+                    ]
+                }
+            if path == "/discover/movie":
+                return {
+                    "total_pages": 2,
+                    "total_results": 25,
+                    "results": [
+                        {"id": 550, "title": "Fight Club", "release_date": "1999-10-15", "vote_average": 8.4},
+                        {"id": 680, "title": "Pulp Fiction", "release_date": "1994-10-14", "vote_average": 8.5},
+                    ],
+                }
+            return {"results": []}
+
+        mock_tmdb_get.side_effect = fake_tmdb
+        top = main.top_rated(lang="it", type="all")
+        self.assertEqual([t["id"] for t in top], [278, 1396])
+
+        people = main.search_people(q="Nolan", lang="it")
+        self.assertEqual(len(people), 1)
+        self.assertEqual(people[0]["name"], "Christopher Nolan")
+        self.assertEqual(people[0]["knownFor"], ["Inception", "Interstellar"])
+
+        orig_movies = set(main._vixsrc_movies)
+        try:
+            main._vixsrc_movies = {550}
+            cat = main.catalogue(
+                page=1,
+                type="movie",
+                genre=None,
+                sort="popularity",
+                lang="it",
+                min_score=8.0,
+                decade="1990s",
+                ita_only=True,
+            )
+            self.assertEqual([i["id"] for i in cat["items"]], [550])
+            _, params = mock_tmdb_get.call_args[0]
+            self.assertEqual(params["vote_average.gte"], 8.0)
+            self.assertEqual(params["primary_release_date.gte"], "1990-01-01")
+            self.assertEqual(params["primary_release_date.lte"], "1999-12-31")
+        finally:
+            main._vixsrc_movies = orig_movies
 
 
 if __name__ == "__main__":

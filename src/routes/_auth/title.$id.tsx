@@ -2,10 +2,12 @@ import { Link, createFileRoute, notFound, useRouter } from "@tanstack/react-rout
 import { queryOptions, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  CalendarClock,
   Check,
   CheckCircle2,
   Circle,
   Clock,
+  ExternalLink,
   Eye,
   Film,
   ListPlus,
@@ -13,6 +15,7 @@ import {
   Plus,
   Star,
   Trash2,
+  Tv,
   User,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -64,6 +67,39 @@ function toYoutubeEmbedUrl(rawUrl: string | undefined): string | null {
     return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1`;
   } catch {
     return null;
+  }
+}
+
+function formatIsoDate(iso: string | null | undefined, locale: "it" | "en"): string | null {
+  if (!iso) return null;
+  const parsed = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return new Intl.DateTimeFormat(locale === "it" ? "it-IT" : "en-US", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(parsed);
+}
+
+function formatMoney(amount: number | undefined, locale: "it" | "en"): string | null {
+  if (!amount || amount <= 0) return null;
+  return new Intl.NumberFormat(locale === "it" ? "it-IT" : "en-US", {
+    style: "currency",
+    currency: "USD",
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(amount);
+}
+
+function formatLanguageCode(code: string | undefined, locale: "it" | "en"): string | null {
+  if (!code) return null;
+  try {
+    const dn = new Intl.DisplayNames([locale === "it" ? "it-IT" : "en-US"], { type: "language" });
+    const label = dn.of(code);
+    return label ? label.charAt(0).toUpperCase() + label.slice(1) : code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
   }
 }
 
@@ -135,6 +171,7 @@ function TitlePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const [activeTrailerIdx, setActiveTrailerIdx] = useState(0);
   const [listsOpen, setListsOpen] = useState(false);
   const [newListName, setNewListName] = useState("");
   const [listBusy, setListBusy] = useState(false);
@@ -154,7 +191,17 @@ function TitlePage() {
   if (!data) return null;
 
   const title = data;
-  const trailerEmbedUrl = toYoutubeEmbedUrl(data.trailerUrl);
+  const trailerList =
+    data.trailers && data.trailers.length > 0
+      ? data.trailers
+      : data.trailerUrl
+        ? [{ name: t("title_trailer"), type: "Trailer", key: "primary", url: data.trailerUrl }]
+        : [];
+  const safeTrailerIdx =
+    trailerList.length > 0 ? Math.min(activeTrailerIdx, trailerList.length - 1) : 0;
+  const activeTrailer = trailerList[safeTrailerIdx];
+  const trailerEmbedUrl = toYoutubeEmbedUrl(activeTrailer?.url ?? data.trailerUrl);
+
   const collectionParts = data.collection?.parts ?? [];
   const recommendations = data.recommendations ?? [];
   const castPeople = data.castPeople ?? [];
@@ -167,6 +214,39 @@ function TitlePage() {
 
   // Entries in the watch history for this title (any season/episode).
   const myHistory = history?.filter((h) => h.slug === title.slug && h.marker > 0) ?? [];
+  const primaryResume = myHistory[0];
+
+  const showOriginalTitle =
+    Boolean(data.originalTitle) &&
+    data.originalTitle!.trim().toLowerCase() !== data.name.trim().toLowerCase();
+
+  function formatStatusLabel(): string {
+    if (title.type === "tv" && title.tvStatus) {
+      switch (title.tvStatus) {
+        case "Returning Series":
+          return t("title_statusReturning");
+        case "Ended":
+          return t("title_statusEnded");
+        case "Canceled":
+          return t("title_statusCanceled");
+        case "In Production":
+          return t("title_statusInProduction");
+        case "Planned":
+          return t("title_statusPlanned");
+        default:
+          return title.tvStatus;
+      }
+    }
+    if (title.status === "Series") return t("title_statusSeries");
+    if (title.status === "Released") return t("title_statusReleased");
+    return title.status;
+  }
+
+  function formatDaysUntil(days: number): string {
+    if (days <= 0) return t("upcoming_today").toLowerCase();
+    if (days === 1) return t("upcoming_tomorrow").toLowerCase();
+    return t("upcoming_inDays", { days }).toLowerCase();
+  }
 
   async function toggleSave() {
     setBusy(true);
@@ -287,12 +367,12 @@ function TitlePage() {
     void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
   }
 
-  async function removeProgress(season: number, episode: number) {
+  async function removeProgress(seasonNum: number, episodeNum: number) {
     setBusy(true);
     setError(null);
     try {
       const result = await removeWatchMarker({
-        data: { slug: title.slug, season, episode },
+        data: { slug: title.slug, season: seasonNum, episode: episodeNum },
       });
       setBusy(false);
       if (!result.ok) {
@@ -303,7 +383,7 @@ function TitlePage() {
         scopedHistoryQuery("cinema").queryKey,
         (current) =>
           current?.map((entry) =>
-            entry.slug === title.slug && entry.season === season && entry.episode === episode
+            entry.slug === title.slug && entry.season === seasonNum && entry.episode === episodeNum
               ? { ...entry, marker: 0 }
               : entry,
           ) ?? null,
@@ -315,10 +395,13 @@ function TitlePage() {
     }
   }
 
-  const current = data.seasons.find((s) => s.number === season);
+  const activeSeason = data.seasons.some((s) => s.number === season)
+    ? season
+    : (data.seasons[0]?.number ?? 1);
+  const current = data.seasons.find((s) => s.number === activeSeason);
   const currentEpisodes = current?.episodes ?? [];
   const seasonWatchedCount = currentEpisodes.filter((ep) =>
-    watchedSet.has(`${season}:${ep.number}`),
+    watchedSet.has(`${activeSeason}:${ep.number}`),
   ).length;
   const allSeasonWatched =
     currentEpisodes.length > 0 && seasonWatchedCount === currentEpisodes.length;
@@ -326,6 +409,35 @@ function TitlePage() {
     currentEpisodes.length > 0
       ? Math.round((seasonWatchedCount / currentEpisodes.length) * 100)
       : 0;
+
+  const formattedReleaseDate = formatIsoDate(data.releaseDate, locale);
+  const formattedBudget = formatMoney(data.budget, locale);
+  const formattedRevenue = formatMoney(data.revenue, locale);
+  const formattedLanguage = formatLanguageCode(data.originalLanguage, locale);
+  const originText = [...(data.originCountries ?? []), formattedLanguage]
+    .filter(Boolean)
+    .join(" · ");
+
+  const safeImdbId = data.imdbId && /^tt\d{5,12}$/.test(data.imdbId) ? data.imdbId : null;
+
+  const primaryWatchSearch = {
+    ...(primaryResume && (primaryResume.season > 0 || primaryResume.episode > 0)
+      ? { s: primaryResume.season, e: primaryResume.episode }
+      : {}),
+    ...(safeFrom ? { from: safeFrom } : {}),
+  };
+
+  const primaryWatchLabel = primaryResume
+    ? primaryResume.season > 0 || primaryResume.episode > 0
+      ? t("title_resumeEpisode", {
+          season: primaryResume.season,
+          episode: primaryResume.episode,
+          time: formatWatchPosition(primaryResume.marker),
+        })
+      : t("title_resumeMovie", { time: formatWatchPosition(primaryResume.marker) })
+    : data.type === "tv"
+      ? t("watch_nowPlaying")
+      : t("title_episode");
 
   return (
     <div className="min-w-0 space-y-6">
@@ -344,59 +456,97 @@ function TitlePage() {
         <span>{t("nav_back")}</span>
       </button>
 
-      <section className="relative flex min-h-[320px] items-end overflow-hidden rounded-2xl border border-border md:min-h-[400px]">
+      <section className="relative flex min-h-[300px] items-end overflow-hidden rounded-2xl border border-border sm:min-h-[360px] md:min-h-[420px]">
         <img
           src={data.backdropUrl}
           alt={`${data.name} artwork`}
           className="absolute inset-0 size-full object-cover"
         />
+        <div className="absolute inset-0 bg-gradient-to-r from-background/95 via-background/70 to-background/30" />
         <div className="absolute inset-0 bg-hero-fade" />
         <div className="relative z-10 flex w-full min-w-0 flex-wrap items-end gap-4 p-4 sm:gap-6 sm:p-6 md:p-10">
-          <img
-            src={data.posterUrl}
-            alt={`${data.name} poster`}
-            className="hidden w-32 shrink-0 rounded-lg border border-border shadow-xl md:block"
-          />
-          <div className="min-w-0 flex-1 space-y-2">
-            <h1 className="break-words font-display text-2xl font-semibold text-foreground sm:text-3xl md:text-4xl">
-              {data.name}
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
-              <span className="flex items-center gap-1 text-primary">
-                <Star className="size-4 fill-current" />
-                {data.score.toFixed(1)}
-              </span>
-              <span>{data.year}</span>
-              <span className="flex items-center gap-1">
-                <Clock className="size-4" />
-                {data.runtime} min
-              </span>
-              <span className="rounded border border-border px-2 py-0.5 text-xs">
+          {data.posterUrl ? (
+            <img
+              src={data.posterUrl}
+              alt={`${data.name} poster`}
+              className="hidden w-36 shrink-0 rounded-xl border border-border/80 shadow-2xl md:block"
+            />
+          ) : null}
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="space-y-1">
+              <h1 className="break-words font-display text-2xl font-bold text-foreground sm:text-3xl md:text-4xl">
+                {data.name}
+              </h1>
+              {showOriginalTitle ? (
+                <p className="text-xs font-medium text-muted-foreground sm:text-sm">
+                  {data.originalTitle}
+                </p>
+              ) : null}
+              {data.tagline ? (
+                <p className="text-sm italic text-primary/90">“{data.tagline}”</p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
+              {data.score > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-secondary/80 px-2.5 py-0.5 font-semibold text-primary">
+                  <Star className="size-3.5 fill-current" />
+                  {data.score.toFixed(1)}
+                </span>
+              ) : null}
+              {data.year > 0 ? <span>{data.year}</span> : null}
+              {data.runtime > 0 ? (
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="size-3.5" />
+                  {data.runtime} min
+                </span>
+              ) : null}
+              {data.certification ? (
+                <span className="rounded border border-border/90 bg-background/70 px-1.5 py-0.5 text-[11px] font-semibold text-foreground">
+                  {data.certification}
+                </span>
+              ) : null}
+              <span className="rounded border border-border px-1.5 py-0.5 text-[11px]">
                 {data.quality}
               </span>
-              <span>
-                {data.status === "Series"
-                  ? t("title_statusSeries")
-                  : data.status === "Released"
-                    ? t("title_statusReleased")
-                    : data.status}
-              </span>
+              {data.itaAvailable ? (
+                <span className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  {t("dashboard_itaBadge")}
+                </span>
+              ) : null}
+              <span>{formatStatusLabel()}</span>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2 sm:gap-3">
+
+            {data.genres.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {data.genres.map((genre) => (
+                  <Link
+                    key={genre}
+                    to="/browse"
+                    search={{ genre }}
+                    className="rounded-md border border-border/80 bg-background/60 px-2 py-0.5 text-xs text-muted-foreground backdrop-blur transition-colors hover:border-primary/50 hover:text-foreground"
+                  >
+                    {genre}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="mt-3 flex flex-wrap items-center gap-2 pt-1 sm:gap-3">
               <Link
                 to="/watch/$id"
                 params={{ id }}
-                search={safeFrom ? { from: safeFrom } : {}}
-                className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 sm:px-5 sm:py-2 sm:text-sm"
+                search={primaryWatchSearch}
+                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-[0_0_22px_-6px_rgba(99,102,241,0.8)] transition-colors hover:bg-primary/90 sm:w-auto sm:px-5"
               >
-                <Play className="size-4 fill-current" />
-                {data.type === "tv" ? t("watch_nowPlaying") : t("title_episode")}
+                <Play className="size-4 shrink-0 fill-current" />
+                <span className="truncate">{primaryWatchLabel}</span>
               </Link>
               <button
                 type="button"
                 onClick={() => void toggleSave()}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
               >
                 {saved ? <Check className="size-4" /> : <Plus className="size-4" />}
                 {saved ? t("title_inLibrary") : t("title_addToLibrary")}
@@ -404,7 +554,7 @@ function TitlePage() {
               <button
                 type="button"
                 onClick={() => setListsOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
               >
                 <ListPlus className="size-4" />
                 <span>{t("lists_addToList")}</span>
@@ -419,7 +569,7 @@ function TitlePage() {
                   type="button"
                   onClick={() => void toggleWatchedItem(0, 0, Math.round(data.runtime || 0))}
                   disabled={watchedBusy === "0:0"}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium backdrop-blur transition-colors disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium backdrop-blur transition-colors disabled:opacity-60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm ${
                     movieWatched
                       ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/20"
                       : "border-border bg-background/70 text-foreground hover:border-primary/60"
@@ -432,11 +582,16 @@ function TitlePage() {
               {trailerEmbedUrl ? (
                 <button
                   type="button"
-                  onClick={() => setTrailerOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
+                  onClick={() => {
+                    setActiveTrailerIdx(0);
+                    setTrailerOpen(true);
+                  }}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur transition-colors hover:border-primary/60 sm:gap-2 sm:px-4 sm:py-2 sm:text-sm"
                 >
                   <Film className="size-4" />
-                  {t("title_trailer")}
+                  {trailerList.length > 1
+                    ? t("title_moreVideos", { count: trailerList.length })
+                    : t("title_trailer")}
                 </button>
               ) : null}
             </div>
@@ -444,6 +599,32 @@ function TitlePage() {
           </div>
         </div>
       </section>
+
+      {data.nextEpisodeToAir ? (
+        <section className="flex flex-col gap-2.5 rounded-xl border border-primary/35 bg-primary/10 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+          <div className="flex min-w-0 items-start gap-3 sm:items-center">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/20 text-primary">
+              <CalendarClock className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-primary sm:text-xs">
+                {t("title_nextEpisode")}
+              </p>
+              <p className="line-clamp-2 text-xs font-medium text-foreground sm:truncate sm:text-sm">
+                {t("title_nextEpisodeAir", {
+                  season: data.nextEpisodeToAir.season,
+                  episode: data.nextEpisodeToAir.episode,
+                  when: formatDaysUntil(data.nextEpisodeToAir.daysUntil),
+                })}
+                {data.nextEpisodeToAir.name ? ` · ${data.nextEpisodeToAir.name}` : ""}
+              </p>
+            </div>
+          </div>
+          <span className="w-fit shrink-0 rounded-full border border-primary/30 bg-background/70 px-3 py-1 text-xs font-semibold text-foreground">
+            {formatIsoDate(data.nextEpisodeToAir.airDate, locale) ?? data.nextEpisodeToAir.airDate}
+          </span>
+        </section>
+      ) : null}
 
       {/* Resume markers for this title */}
       {myHistory.length > 0 ? (
@@ -503,94 +684,189 @@ function TitlePage() {
       ) : null}
 
       <section className="grid gap-8 lg:grid-cols-3">
-        <div className="min-w-0 space-y-4 lg:col-span-2">
-          <h2 className="font-display text-lg font-semibold text-foreground">
-            {t("title_synopsis")}
-          </h2>
-          <p className="break-words text-sm leading-relaxed text-muted-foreground">{data.plot}</p>
-        </div>
-        <div className="min-w-0 space-y-4">
-          <h2 className="font-display text-lg font-semibold text-foreground">
-            {t("title_details")}
-          </h2>
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between gap-4 border-b border-border pb-2">
-              <dt className="shrink-0 text-muted-foreground">{t("title_type")}</dt>
-              <dd>{data.type === "tv" ? t("dashboard_series") : t("dashboard_films")}</dd>
-            </div>
-            <div className="flex justify-between gap-4 border-b border-border pb-2">
-              <dt className="shrink-0 text-muted-foreground">{t("title_genres")}</dt>
-              <dd className="min-w-0 break-words text-right">{data.genres.join(", ")}</dd>
-            </div>
-            {directors.length > 0 ? (
-              <div className="space-y-1.5 border-b border-border pb-2">
-                <dt className="text-muted-foreground">
-                  {data.type === "tv" ? t("title_creator") : t("title_director")}
-                </dt>
-                <dd className="flex flex-wrap gap-1.5">
-                  {directors.map((person) => (
-                    <Link
-                      key={person.id}
-                      to="/person/$id"
-                      params={{ id: String(person.id) }}
-                      search={{ from: currentTitlePath }}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs font-medium text-card-foreground transition-colors hover:border-primary/60 hover:text-primary"
-                    >
-                      {person.profileUrl ? (
-                        <img
-                          src={person.profileUrl}
-                          alt={person.name}
-                          loading="lazy"
-                          className="size-5 rounded-full object-cover"
-                        />
-                      ) : (
-                        <User className="size-3.5 text-muted-foreground" />
-                      )}
-                      <span>{person.name}</span>
-                    </Link>
-                  ))}
-                </dd>
-              </div>
-            ) : null}
-            <div className="space-y-1.5">
-              <dt className="text-muted-foreground">{t("title_cast")}</dt>
-              <dd>
-                {castPeople.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {castPeople.map((person) => (
+        <div className="min-w-0 space-y-6 lg:col-span-2">
+          <div className="space-y-3">
+            <h2 className="font-display text-lg font-semibold text-foreground">
+              {t("title_synopsis")}
+            </h2>
+            <p className="break-words text-sm leading-relaxed text-muted-foreground">
+              {data.plot || t("title_castUnavailable")}
+            </p>
+          </div>
+
+          {directors.length > 0 || castPeople.length > 0 ? (
+            <div className="space-y-4">
+              {directors.length > 0 ? (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {data.type === "tv" ? t("title_creator") : t("title_director")}
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {directors.map((person) => (
                       <Link
                         key={person.id}
                         to="/person/$id"
                         params={{ id: String(person.id) }}
                         search={{ from: currentTitlePath }}
-                        title={
-                          person.character ? `${person.name} — ${person.character}` : person.name
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs text-card-foreground transition-colors hover:border-primary/60 hover:text-primary"
+                        className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-card-foreground transition-colors hover:border-primary/60 hover:text-primary"
                       >
                         {person.profileUrl ? (
                           <img
                             src={person.profileUrl}
                             alt={person.name}
                             loading="lazy"
-                            className="size-5 rounded-full object-cover"
+                            className="size-6 rounded-full object-cover"
                           />
                         ) : (
-                          <User className="size-3.5 text-muted-foreground" />
+                          <User className="size-4 text-muted-foreground" />
                         )}
                         <span>{person.name}</span>
                       </Link>
                     ))}
                   </div>
-                ) : (
-                  <span>
-                    {data.cast.length > 0 ? data.cast.join(", ") : t("title_castUnavailable")}
-                  </span>
-                )}
+                </div>
+              ) : null}
+
+              {castPeople.length > 0 ? (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {t("title_cast")}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3">
+                    {castPeople.slice(0, 12).map((person) => (
+                      <Link
+                        key={person.id}
+                        to="/person/$id"
+                        params={{ id: String(person.id) }}
+                        search={{ from: currentTitlePath }}
+                        className="group flex items-center gap-2.5 rounded-xl border border-border/80 bg-card/70 p-2 transition-colors hover:border-primary/60"
+                      >
+                        {person.profileUrl ? (
+                          <img
+                            src={person.profileUrl}
+                            alt={person.name}
+                            loading="lazy"
+                            className="size-9 shrink-0 rounded-full object-cover sm:size-10"
+                          />
+                        ) : (
+                          <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground sm:size-10">
+                            <User className="size-4" />
+                          </span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-card-foreground transition-colors group-hover:text-primary">
+                            {person.name}
+                          </p>
+                          {person.character ? (
+                            <p className="truncate text-[11px] text-muted-foreground">
+                              {person.character}
+                            </p>
+                          ) : null}
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ) : data.cast.length > 0 ? (
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {t("title_cast")}
+                  </h3>
+                  <p className="text-sm text-muted-foreground">{data.cast.join(", ")}</p>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <aside className="min-w-0 space-y-4 rounded-xl border border-border/80 bg-card/70 p-4 sm:p-5">
+          <h2 className="font-display text-lg font-semibold text-foreground">
+            {t("title_details")}
+          </h2>
+          <dl className="space-y-2.5 text-xs sm:space-y-3 sm:text-sm">
+            <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+              <dt className="shrink-0 text-muted-foreground">{t("title_type")}</dt>
+              <dd className="text-right font-medium">
+                {data.type === "tv" ? t("dashboard_series") : t("dashboard_films")}
               </dd>
             </div>
+            {formattedReleaseDate ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_releaseDate")}</dt>
+                <dd className="text-right">{formattedReleaseDate}</dd>
+              </div>
+            ) : null}
+            {data.certification ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_certification")}</dt>
+                <dd className="text-right font-semibold">{data.certification}</dd>
+              </div>
+            ) : null}
+            {data.type === "tv" && (data.seasonsCount || data.episodesCount) ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_seasonsEpisodes")}</dt>
+                <dd className="text-right">
+                  {[
+                    data.seasonsCount
+                      ? `${data.seasonsCount} ${data.seasonsCount === 1 ? t("title_season") : t("title_seasons")}`
+                      : null,
+                    data.episodesCount ? `${data.episodesCount} ${t("title_episodes")}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </dd>
+              </div>
+            ) : null}
+            {data.itaAvailable ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_itaAvailable")}</dt>
+                <dd className="text-right font-semibold text-emerald-400">{t("title_itaYes")}</dd>
+              </div>
+            ) : null}
+            {data.studios && data.studios.length > 0 ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">
+                  {data.type === "tv" ? t("title_networks") : t("title_studios")}
+                </dt>
+                <dd className="min-w-0 break-words text-right">{data.studios.join(", ")}</dd>
+              </div>
+            ) : null}
+            {originText ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_origin")}</dt>
+                <dd className="min-w-0 break-words text-right">{originText}</dd>
+              </div>
+            ) : null}
+            {formattedBudget ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_budget")}</dt>
+                <dd className="text-right tabular-nums">{formattedBudget}</dd>
+              </div>
+            ) : null}
+            {formattedRevenue ? (
+              <div className="flex justify-between gap-4 border-b border-border/70 pb-2">
+                <dt className="shrink-0 text-muted-foreground">{t("title_revenue")}</dt>
+                <dd className="text-right tabular-nums">{formattedRevenue}</dd>
+              </div>
+            ) : null}
+            <div className="flex justify-between gap-4 pb-1">
+              <dt className="shrink-0 text-muted-foreground">{t("title_genres")}</dt>
+              <dd className="min-w-0 break-words text-right">{data.genres.join(", ")}</dd>
+            </div>
           </dl>
-        </div>
+
+          {safeImdbId ? (
+            <a
+              href={`https://www.imdb.com/title/${safeImdbId}/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-background/70 px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:border-primary/60 hover:text-primary"
+            >
+              <span>{t("title_imdbLink")}</span>
+              <ExternalLink className="size-3.5" />
+            </a>
+          ) : null}
+        </aside>
       </section>
 
       {data.seasons.length > 0 ? (
@@ -603,7 +879,7 @@ function TitlePage() {
                   type="button"
                   onClick={() => setSeason(s.number)}
                   className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
-                    season === s.number
+                    activeSeason === s.number
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border text-muted-foreground hover:border-primary/50"
                   }`}
@@ -633,8 +909,8 @@ function TitlePage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={watchedBusy === `season:${season}`}
-                  onClick={() => void toggleSeasonWatched(season, currentEpisodes)}
+                  disabled={watchedBusy === `season:${activeSeason}`}
+                  onClick={() => void toggleSeasonWatched(activeSeason, currentEpisodes)}
                   className="h-7 gap-1.5 px-2.5 text-xs"
                 >
                   <CheckCircle2 className="size-3.5" />
@@ -645,46 +921,85 @@ function TitlePage() {
           </div>
           <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
             {currentEpisodes.map((ep) => {
-              const epKey = `${season}:${ep.number}`;
+              const epKey = `${activeSeason}:${ep.number}`;
               const isEpWatched = watchedSet.has(epKey);
+              const epDate = formatIsoDate(ep.airDate, locale);
               return (
-                <li key={ep.id} className="flex items-center hover:bg-muted/50">
+                <li
+                  key={ep.id || ep.number}
+                  className="flex items-center transition-colors hover:bg-muted/40"
+                >
                   <Link
                     to="/watch/$id"
                     params={{ id }}
                     search={{
-                      s: season,
+                      s: activeSeason,
                       e: ep.number,
                       ...(safeFrom ? { from: safeFrom } : {}),
                     }}
-                    className={`group flex min-w-0 flex-1 gap-4 p-4 ${
+                    className={`group flex min-w-0 flex-1 items-start gap-2.5 p-2.5 sm:items-center sm:gap-4 sm:p-4 ${
                       isEpWatched ? "opacity-75" : ""
                     }`}
                   >
-                    <span className="w-8 shrink-0 font-display text-lg text-muted-foreground">
-                      {ep.number}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-card-foreground">{ep.name}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {ep.plot} - {ep.duration} min
-                      </p>
+                    <div className="relative aspect-video w-24 shrink-0 overflow-hidden rounded-lg border border-border/70 bg-muted sm:w-40">
+                      {ep.stillUrl ? (
+                        <img
+                          src={ep.stillUrl}
+                          alt={ep.name}
+                          loading="lazy"
+                          className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="flex size-full items-center justify-center bg-gradient-to-br from-primary/15 via-card to-muted text-muted-foreground">
+                          <Tv className="size-5 opacity-60" />
+                        </div>
+                      )}
+                      <span className="absolute left-1 top-1 rounded bg-background/85 px-1.5 py-0.5 font-display text-[10px] font-bold text-foreground backdrop-blur sm:left-1.5 sm:top-1.5 sm:text-[11px]">
+                        E{ep.number}
+                      </span>
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity group-hover:opacity-100">
+                        <span className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow">
+                          <Play className="size-4 fill-current pl-0.5" />
+                        </span>
+                      </span>
                     </div>
-                    <Play className="size-4 shrink-0 self-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+                    <div className="min-w-0 flex-1 space-y-0.5 sm:space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <p className="line-clamp-2 text-[13px] font-semibold leading-snug text-card-foreground transition-colors group-hover:text-primary sm:truncate sm:text-sm">
+                          {ep.number}. {ep.name}
+                        </p>
+                        {ep.score && ep.score > 0 ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-primary">
+                            <Star className="size-3 fill-current" />
+                            {ep.score.toFixed(1)}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                        {ep.duration > 0 ? <span>{ep.duration} min</span> : null}
+                        {ep.duration > 0 && epDate ? <span aria-hidden="true">·</span> : null}
+                        {epDate ? <span>{epDate}</span> : null}
+                      </div>
+                      {ep.plot ? (
+                        <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground sm:text-xs">
+                          {ep.plot}
+                        </p>
+                      ) : null}
+                    </div>
                   </Link>
                   <button
                     type="button"
                     disabled={watchedBusy === epKey}
                     onClick={() =>
                       void toggleWatchedItem(
-                        season,
+                        activeSeason,
                         ep.number,
                         Math.round(ep.duration || data.runtime || 0),
                       )
                     }
                     title={isEpWatched ? t("watched_unmarkEpisode") : t("watched_markEpisode")}
                     aria-label={isEpWatched ? t("watched_unmarkEpisode") : t("watched_markEpisode")}
-                    className={`mr-3 flex size-9 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${
+                    className={`mr-2 flex size-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 sm:mr-3 sm:size-9 ${
                       isEpWatched
                         ? "text-emerald-400 hover:bg-emerald-500/10"
                         : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -805,12 +1120,32 @@ function TitlePage() {
           <DialogContent className="max-w-4xl border-border bg-card p-4 sm:p-6">
             <DialogHeader>
               <DialogTitle>
-                {data.name} — {t("title_trailer")}
+                {data.name} — {activeTrailer?.name || t("title_trailer")}
               </DialogTitle>
             </DialogHeader>
+            {trailerList.length > 1 ? (
+              <ScrollableRow>
+                {trailerList.map((vid, idx) => (
+                  <button
+                    key={vid.key}
+                    type="button"
+                    onClick={() => setActiveTrailerIdx(idx)}
+                    className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      idx === safeTrailerIdx
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                    }`}
+                  >
+                    {vid.type} · {vid.name.slice(0, 28)}
+                    {vid.name.length > 28 ? "…" : ""}
+                  </button>
+                ))}
+              </ScrollableRow>
+            ) : null}
             {trailerOpen ? (
               <div className="aspect-video w-full overflow-hidden rounded-lg bg-black">
                 <iframe
+                  key={trailerEmbedUrl}
                   src={trailerEmbedUrl}
                   title={`${data.name} trailer`}
                   className="size-full"

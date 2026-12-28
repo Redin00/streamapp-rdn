@@ -134,15 +134,18 @@ class TestAnimeApi(unittest.TestCase):
         self.assertTrue(r_sched.json()[0]["final"])
 
         search_payload = {
-            "data": [_sample_title(154587, "Frieren")],
+            "data": [
+                _sample_title(154587, "Frieren"),
+                _sample_title(113417, "Overflow (TV ver.)", adult=True),
+            ],
             "page": 1,
-            "total": 1,
+            "total": 2,
             "hasMore": False,
         }
         with patch("anime._anipm_get", return_value=search_payload):
             r_search = self.client.get("/anime/search?q=frieren")
         self.assertEqual(r_search.status_code, 200)
-        self.assertEqual(r_search.json()["items"][0]["anilistId"], 154587)
+        self.assertEqual([i["anilistId"] for i in r_search.json()["items"]], [154587, 113417])
 
         self.assertEqual(self.client.get("/anime/search?q=a").status_code, 422)
 

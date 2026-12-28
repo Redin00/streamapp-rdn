@@ -1,13 +1,13 @@
 import { createFileRoute, useRouterState } from "@tanstack/react-router";
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Loader2, RotateCcw, Shuffle } from "lucide-react";
 import { z } from "zod";
 
 import { TitleCard } from "@/components/TitleCard";
 import { ScrollableRow } from "@/components/ScrollableRow";
 import { Button } from "@/components/ui/button";
 import { getCatalogue } from "@/lib/streaming.functions";
-import type { CatalogueSort, CatalogueType } from "@/lib/streaming/types";
+import type { CatalogueDecade, CatalogueSort, CatalogueType } from "@/lib/streaming/types";
 import { useTranslation } from "@/lib/i18n-hook";
 
 const browseSearchSchema = z.object({
@@ -15,6 +15,13 @@ const browseSearchSchema = z.object({
   type: z.enum(["all", "movie", "tv"]).optional().catch("all"),
   genre: z.string().max(60).optional().catch("all"),
   sort: z.enum(["popularity", "rating", "newest"]).optional().catch("popularity"),
+  decade: z.enum(["all", "2020s", "2010s", "2000s", "1990s", "classic"]).optional().catch("all"),
+  minScore: z.coerce.number().min(0).max(9).optional().catch(0),
+  itaOnly: z
+    .union([z.boolean(), z.string()])
+    .transform((v) => (v === true || v === "true" || v === "1" ? true : undefined))
+    .optional()
+    .catch(undefined),
 });
 
 interface BrowseParams {
@@ -22,11 +29,24 @@ interface BrowseParams {
   type: CatalogueType;
   genre: string;
   sort: CatalogueSort;
+  decade: CatalogueDecade;
+  minScore: number;
+  itaOnly: boolean;
 }
 
 const catalogueQuery = (params: BrowseParams, lang: "it" | "en") =>
   queryOptions({
-    queryKey: ["catalogue", lang, params.type, params.sort, params.genre, params.page],
+    queryKey: [
+      "catalogue",
+      lang,
+      params.type,
+      params.sort,
+      params.genre,
+      params.decade,
+      params.minScore,
+      params.itaOnly,
+      params.page,
+    ],
     queryFn: () =>
       getCatalogue({
         data: {
@@ -35,6 +55,9 @@ const catalogueQuery = (params: BrowseParams, lang: "it" | "en") =>
           sort: params.sort,
           lang,
           ...(params.genre !== "all" ? { genre: params.genre } : {}),
+          ...(params.decade !== "all" ? { decade: params.decade } : {}),
+          ...(params.minScore > 0 ? { minScore: params.minScore } : {}),
+          ...(params.itaOnly ? { itaOnly: true } : {}),
         },
       }),
   });
@@ -46,6 +69,9 @@ export const Route = createFileRoute("/_auth/browse")({
     type: search.type ?? "all",
     genre: search.genre?.trim() || "all",
     sort: search.sort ?? "popularity",
+    decade: search.decade ?? "all",
+    minScore: search.minScore ?? 0,
+    itaOnly: Boolean(search.itaOnly),
   }),
   head: () => ({
     meta: [
@@ -75,12 +101,18 @@ function buildSearch(next: Partial<BrowseParams>, current: BrowseParams) {
     type: next.type ?? current.type,
     genre: next.genre ?? current.genre,
     sort: next.sort ?? current.sort,
+    decade: next.decade ?? current.decade,
+    minScore: next.minScore ?? current.minScore,
+    itaOnly: next.itaOnly ?? current.itaOnly,
   };
   return {
     ...(merged.page > 1 ? { page: merged.page } : {}),
     ...(merged.type !== "all" ? { type: merged.type } : {}),
     ...(merged.genre !== "all" ? { genre: merged.genre } : {}),
     ...(merged.sort !== "popularity" ? { sort: merged.sort } : {}),
+    ...(merged.decade !== "all" ? { decade: merged.decade } : {}),
+    ...(merged.minScore > 0 ? { minScore: merged.minScore } : {}),
+    ...(merged.itaOnly ? { itaOnly: true as const } : {}),
   };
 }
 
@@ -118,6 +150,9 @@ function Browse() {
     type: search.type ?? "all",
     genre: search.genre?.trim() || "all",
     sort: search.sort ?? "popularity",
+    decade: search.decade ?? "all",
+    minScore: search.minScore ?? 0,
+    itaOnly: Boolean(search.itaOnly),
   };
 
   const { data } = useSuspenseQuery(catalogueQuery(params, locale));
@@ -127,6 +162,14 @@ function Browse() {
   const numberFmt = locale === "it" ? "it-IT" : "en-US";
   const totalCount = data.totalResults > 0 ? data.totalResults : data.items.length;
   const countLabel = totalCount.toLocaleString(numberFmt);
+
+  const hasActiveFilters =
+    params.type !== "all" ||
+    params.genre !== "all" ||
+    params.sort !== "popularity" ||
+    params.decade !== "all" ||
+    params.minScore > 0 ||
+    params.itaOnly;
 
   function goTo(next: Partial<BrowseParams>, scrollTop = false) {
     void navigate({
@@ -153,6 +196,27 @@ function Browse() {
     goTo({ sort: nextSort, page: 1 });
   }
 
+  function handleDecadeChange(nextDecade: CatalogueDecade) {
+    if (nextDecade === params.decade) return;
+    goTo({ decade: nextDecade, page: 1 });
+  }
+
+  function handleMinScoreChange(nextScore: number) {
+    if (nextScore === params.minScore) return;
+    goTo({ minScore: nextScore, page: 1 });
+  }
+
+  function handleSurpriseMe() {
+    if (data.items.length === 0) return;
+    const pick = data.items[Math.floor(Math.random() * data.items.length)];
+    if (!pick) return;
+    void navigate({
+      to: "/title/$id",
+      params: { id: pick.slug },
+      search: { from: "/browse" },
+    });
+  }
+
   function handleReset() {
     void navigate({ search: {} });
   }
@@ -160,8 +224,8 @@ function Browse() {
   const paginationTokens = totalPages > 1 ? getPaginationTokens(params.page, totalPages) : [];
 
   return (
-    <div className="min-w-0 space-y-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="min-w-0 space-y-6">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h1 className="font-display text-3xl font-semibold text-foreground">
             {t("browse_title")}
@@ -187,19 +251,82 @@ function Browse() {
           </p>
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>{t("browse_orderBy")}</span>
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <select
+            value={params.decade}
+            onChange={(e) => handleDecadeChange(e.target.value as CatalogueDecade)}
+            aria-label={t("browse_decade")}
+            className="h-9 w-full rounded-md border border-input bg-card px-2.5 text-xs font-medium text-foreground outline-none transition-colors focus:border-primary sm:w-auto"
+          >
+            <option value="all">{t("browse_decadeAll")}</option>
+            <option value="2020s">2020s</option>
+            <option value="2010s">2010s</option>
+            <option value="2000s">2000s</option>
+            <option value="1990s">1990s</option>
+            <option value="classic">{t("browse_decadeClassic")}</option>
+          </select>
+
+          <select
+            value={params.minScore}
+            onChange={(e) => handleMinScoreChange(Number(e.target.value))}
+            aria-label={t("browse_minScore")}
+            className="h-9 w-full rounded-md border border-input bg-card px-2.5 text-xs font-medium text-foreground outline-none transition-colors focus:border-primary sm:w-auto"
+          >
+            <option value={0}>{t("browse_minScoreAll")}</option>
+            <option value={7}>★ 7.0+</option>
+            <option value={8}>★ 8.0+</option>
+          </select>
+
           <select
             value={params.sort}
             onChange={(e) => handleSortChange(e.target.value as CatalogueSort)}
             aria-label={t("browse_orderBy")}
-            className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium text-foreground outline-none transition-colors focus:border-primary"
+            className="h-9 w-full rounded-md border border-input bg-card px-2.5 text-xs font-medium text-foreground outline-none transition-colors focus:border-primary sm:w-auto"
           >
             <option value="popularity">{t("browse_sortPopularity")}</option>
             <option value="rating">{t("browse_sortRating")}</option>
             <option value="newest">{t("browse_sortNewest")}</option>
           </select>
-        </label>
+
+          <button
+            type="button"
+            onClick={() => goTo({ itaOnly: !params.itaOnly, page: 1 })}
+            aria-pressed={params.itaOnly}
+            className={`h-9 w-full rounded-md border px-3 text-xs font-semibold transition-colors sm:w-auto ${
+              params.itaOnly
+                ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300"
+                : "border-input bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
+            }`}
+          >
+            {t("browse_itaOnly")}
+          </button>
+
+          {data.items.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleSurpriseMe}
+              className={`h-9 w-full gap-1.5 text-xs sm:w-auto ${hasActiveFilters ? "" : "col-span-2 sm:col-span-1"}`}
+            >
+              <Shuffle className="size-3.5 text-primary" />
+              {t("browse_surpriseMe")}
+            </Button>
+          ) : null}
+
+          {hasActiveFilters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleReset}
+              className={`h-9 w-full gap-1.5 text-xs text-muted-foreground hover:text-foreground sm:w-auto ${data.items.length > 0 ? "" : "col-span-2 sm:col-span-1"}`}
+            >
+              <RotateCcw className="size-3.5" />
+              {t("browse_resetFilters")}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <ScrollableRow>
@@ -244,7 +371,7 @@ function Browse() {
 
       {data.items.length > 0 ? (
         <div
-          className={`grid grid-cols-2 gap-4 transition-opacity sm:grid-cols-3 lg:grid-cols-5 ${
+          className={`grid grid-cols-2 gap-2.5 transition-opacity sm:grid-cols-3 sm:gap-4 lg:grid-cols-5 ${
             isTransitioning ? "opacity-60" : "opacity-100"
           }`}
         >

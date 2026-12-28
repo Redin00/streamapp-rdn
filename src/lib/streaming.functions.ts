@@ -6,6 +6,7 @@ import type {
   CataloguePage,
   LibraryStats,
   PersonDetail,
+  PersonSearchResult,
   PlayerConfig,
   StreamSource,
   TitleDetail,
@@ -72,6 +73,24 @@ export const getLatest = createServerFn({ method: "GET" })
       (await upstream<TitleSummary[]>(`/latest?lang=${encodeURIComponent(data.lang)}`)) ?? [],
   );
 
+export const getTopRated = createServerFn({ method: "GET" })
+  .validator(
+    (
+      data:
+        { lang?: "it" | "en" | undefined; type?: "all" | "movie" | "tv" | undefined } | undefined,
+    ) =>
+      z
+        .object({
+          lang: z.enum(["it", "en"]).default("it"),
+          type: z.enum(["all", "movie", "tv"]).default("all"),
+        })
+        .parse(data ?? {}),
+  )
+  .handler(async ({ data }): Promise<TitleSummary[]> => {
+    const query = new URLSearchParams({ lang: data.lang, type: data.type });
+    return (await upstream<TitleSummary[]>(`/top-rated?${query}`)) ?? [];
+  });
+
 export const getCatalogue = createServerFn({ method: "GET" })
   .validator((data) =>
     z
@@ -81,6 +100,9 @@ export const getCatalogue = createServerFn({ method: "GET" })
         genre: z.string().max(60).optional(),
         sort: z.enum(["popularity", "rating", "newest"]).default("popularity"),
         lang: z.enum(["it", "en"]).default("it"),
+        minScore: z.number().min(0).max(10).optional(),
+        decade: z.enum(["2020s", "2010s", "2000s", "1990s", "classic"]).optional(),
+        itaOnly: z.boolean().optional(),
       })
       .parse(data),
   )
@@ -93,6 +115,15 @@ export const getCatalogue = createServerFn({ method: "GET" })
     });
     if (data.genre && data.genre !== "all") {
       query.set("genre", data.genre);
+    }
+    if (data.minScore && data.minScore > 0) {
+      query.set("min_score", String(data.minScore));
+    }
+    if (data.decade) {
+      query.set("decade", data.decade);
+    }
+    if (data.itaOnly) {
+      query.set("ita_only", "true");
     }
     const live = await upstream<CataloguePage>(`/catalogue?${query}`);
     return (
@@ -124,6 +155,22 @@ export const searchTitles = createServerFn({ method: "GET" })
     if (!q) return [];
     const params = new URLSearchParams({ q, lang: data.lang });
     return (await upstream<TitleSummary[]>(`/search?${params.toString()}`)) ?? [];
+  });
+
+export const searchPeople = createServerFn({ method: "GET" })
+  .validator((data) =>
+    z
+      .object({
+        query: z.string().max(120),
+        lang: z.enum(["it", "en"]).default("it"),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<PersonSearchResult[]> => {
+    const q = data.query.trim();
+    if (q.length < 2) return [];
+    const params = new URLSearchParams({ q, lang: data.lang });
+    return (await upstream<PersonSearchResult[]>(`/search/people?${params.toString()}`)) ?? [];
   });
 
 export const getTitle = createServerFn({ method: "GET" })

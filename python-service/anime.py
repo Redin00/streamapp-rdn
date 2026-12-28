@@ -601,7 +601,7 @@ def anime_search(
     if len(cleaned) < 2:
         return {"items": [], "page": page, "total": 0, "hasMore": False}
     domain = get_anipm_domain()
-    cache_key = f"search:{domain}:{cleaned.lower()}:{page}:{limit}"
+    cache_key = f"search:v2:{domain}:{cleaned.lower()}:{page}:{limit}"
 
     def fetch() -> Dict[str, Any]:
         payload = _anipm_get("/titles", {"q": cleaned, "page": page, "limit": limit})
@@ -609,7 +609,7 @@ def anime_search(
         items = [
             _normalize_summary(item)
             for item in raw_items
-            if isinstance(item, dict) and int(item.get("anilistId") or 0) > 0 and not item.get("adult")
+            if isinstance(item, dict) and int(item.get("anilistId") or 0) > 0
         ]
         return {
             "items": items,

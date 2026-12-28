@@ -12,6 +12,8 @@ export interface TitleSummary {
   genres: string[];
   seasonsCount?: number | null | undefined;
   runtime?: number | null | undefined;
+  plot?: string | undefined;
+  itaAvailable?: boolean | undefined;
 }
 
 export interface Episode {
@@ -20,6 +22,32 @@ export interface Episode {
   name: string;
   plot: string;
   duration: number;
+  stillUrl?: string | undefined;
+  airDate?: string | null | undefined;
+  score?: number | undefined;
+}
+
+export interface TitleTrailer {
+  name: string;
+  type: string;
+  key: string;
+  url: string;
+}
+
+export interface NextEpisodeInfo {
+  season: number;
+  episode: number;
+  name: string;
+  airDate: string;
+  daysUntil: number;
+}
+
+export interface PersonSearchResult {
+  id: number;
+  name: string;
+  department: string;
+  profileUrl: string;
+  knownFor: string[];
 }
 
 export interface Season {
@@ -79,7 +107,19 @@ export interface UpcomingItem {
 }
 
 export interface TitleDetail extends TitleSummary {
+  originalTitle?: string | undefined;
   plot: string;
+  tagline?: string | undefined;
+  releaseDate?: string | null | undefined;
+  certification?: string | null | undefined;
+  originalLanguage?: string | undefined;
+  originCountries?: string[] | undefined;
+  studios?: string[] | undefined;
+  budget?: number | undefined;
+  revenue?: number | undefined;
+  episodesCount?: number | null | undefined;
+  nextEpisodeToAir?: NextEpisodeInfo | null | undefined;
+  tvStatus?: string | undefined;
   quality: string;
   runtime: number;
   status: string;
@@ -87,6 +127,7 @@ export interface TitleDetail extends TitleSummary {
   castPeople?: PersonCredit[] | undefined;
   directors?: PersonCredit[] | undefined;
   trailerUrl?: string | undefined;
+  trailers?: TitleTrailer[] | undefined;
   tmdbId?: number | null | undefined;
   imdbId?: string | null | undefined;
   seasons: Season[];
@@ -134,6 +175,7 @@ export interface LibraryStats {
 
 export type CatalogueType = "all" | "movie" | "tv";
 export type CatalogueSort = "popularity" | "rating" | "newest";
+export type CatalogueDecade = "all" | "2020s" | "2010s" | "2000s" | "1990s" | "classic";
 
 export interface CataloguePage {
   items: TitleSummary[];
