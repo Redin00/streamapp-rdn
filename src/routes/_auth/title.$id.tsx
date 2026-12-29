@@ -40,6 +40,7 @@ import {
   markWatched,
   removeFromCustomList,
   removeFromLibrary,
+  removeLocalWatchMarker,
   removeWatchMarker,
   setSeasonWatched,
   unmarkWatched,
@@ -379,6 +380,7 @@ function TitlePage() {
         setError(t("watch_removeProgressError"));
         return;
       }
+      removeLocalWatchMarker(title.slug, seasonNum, episodeNum);
       queryClient.setQueryData<typeof history>(
         scopedHistoryQuery("cinema").queryKey,
         (current) =>

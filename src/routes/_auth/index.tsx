@@ -48,6 +48,7 @@ import {
   clearLocalWatchMarkers,
   clearMyProgress,
   formatWatchPosition,
+  removeLocalWatchMarker,
   removeWatchMarker,
 } from "@/lib/library.functions";
 import {
@@ -217,6 +218,7 @@ function Dashboard() {
     });
     setDismissBusy(null);
     if (res.ok) {
+      removeLocalWatchMarker(entry.slug, entry.season, entry.episode);
       queryClient.setQueryData<typeof history>(
         scopedHistoryQuery("cinema").queryKey,
         (current) =>

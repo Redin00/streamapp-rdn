@@ -56,6 +56,12 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
   const onEndedRef = useRef(onEnded);
   const initialSecondsRef = useRef(initialSeconds);
   const pendingSeekRef = useRef<number | null>(null);
+  const pendingInitialSeekRef = useRef<number | null>(
+    initialSeconds !== undefined && Number.isFinite(initialSeconds) && initialSeconds > 0
+      ? initialSeconds
+      : null,
+  );
+  const appliedInitialSeekRef = useRef<number | null>(null);
   const suppressEventsUntilRef = useRef<number>(0);
 
   useEffect(() => {
@@ -86,6 +92,42 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
     initialSecondsRef.current = initialSeconds;
   }, [initialSeconds]);
 
+  const tryApplyPendingSeek = (video: HTMLVideoElement): boolean => {
+    const manualTarget = pendingSeekRef.current;
+    const initialTarget = pendingInitialSeekRef.current;
+    const target = manualTarget ?? initialTarget;
+    if (target === null || !Number.isFinite(target) || target < 0) {
+      return false;
+    }
+    if (video.readyState < 1) {
+      return false;
+    }
+    const clamped =
+      Number.isFinite(video.duration) && video.duration > 1
+        ? Math.min(target, Math.max(0, video.duration - 1))
+        : target;
+    try {
+      suppressEventsUntilRef.current = Date.now() + 1000;
+      video.currentTime = clamped;
+      // Verify the browser accepted the seek (some mobile/MP4 engines ignore seeks
+      // issued on loadedmetadata before the first play() and keep currentTime at 0).
+      const accepted = clamped < 1 || video.seeking || Math.abs(video.currentTime - clamped) <= 2.5;
+      if (accepted) {
+        if (manualTarget !== null) {
+          pendingSeekRef.current = null;
+        }
+        if (initialTarget !== null) {
+          appliedInitialSeekRef.current = initialTarget;
+          pendingInitialSeekRef.current = null;
+        }
+        return true;
+      }
+    } catch {
+      // Wait for canplay/playing if currentTime assignment throws on early readyState
+    }
+    return false;
+  };
+
   useImperativeHandle(
     ref,
     () => ({
@@ -106,17 +148,9 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       seek: (seconds: number) => {
         const v = videoRef.current;
         if (v && Number.isFinite(seconds) && seconds >= 0) {
-          suppressEventsUntilRef.current = Date.now() + 1000;
-          if (v.readyState >= 1) {
-            try {
-              v.currentTime = seconds;
-              pendingSeekRef.current = null;
-            } catch {
-              pendingSeekRef.current = seconds;
-            }
-          } else {
-            pendingSeekRef.current = seconds;
-          }
+          pendingInitialSeekRef.current = null;
+          pendingSeekRef.current = seconds;
+          tryApplyPendingSeek(v);
         }
       },
       getCurrentTime: () => {
@@ -129,76 +163,45 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
     [],
   );
 
-  // When initialSeconds changes after mount (e.g. the marker arrives async
-  // after canplay has already fired), re-apply the seek once the media is
-  // ready for it. This is the only seek path — the old check for video.src
-  // was dead for HLS because hls.js never sets video.src.
+  // When initialSeconds arrives or updates asynchronously after mount (e.g. marker
+  // fetched after canplay), schedule it once and apply immediately if media is ready.
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-
-    let removed = false;
-    const applySeek = () => {
-      const target = pendingSeekRef.current ?? initialSecondsRef.current;
-      if (target !== undefined && target >= 0) {
-        try {
-          suppressEventsUntilRef.current = Date.now() + 1000;
-          video.currentTime = target;
-          pendingSeekRef.current = null;
-        } catch {
-          // Wait for canplay if currentTime assignment fails on early readyState
-        }
-      }
-    };
-
-    if (initialSecondsRef.current !== undefined && initialSecondsRef.current >= 0) {
-      if (video.readyState >= 1) {
-        applySeek();
-        return;
-      }
-      const onReady = () => {
-        if (removed) return;
-        removed = true;
-        applySeek();
-        video.removeEventListener("loadedmetadata", onReady);
-        video.removeEventListener("canplay", onReady);
-      };
-      video.addEventListener("loadedmetadata", onReady);
-      video.addEventListener("canplay", onReady);
-      return () => {
-        removed = true;
-        video.removeEventListener("loadedmetadata", onReady);
-        video.removeEventListener("canplay", onReady);
-      };
+    if (initialSeconds === undefined || !Number.isFinite(initialSeconds) || initialSeconds <= 0) {
+      pendingInitialSeekRef.current = null;
+      return;
     }
-    return;
+    if (appliedInitialSeekRef.current === initialSeconds) {
+      return;
+    }
+    pendingInitialSeekRef.current = initialSeconds;
+    if (video && video.readyState >= 1) {
+      tryApplyPendingSeek(video);
+    }
   }, [initialSeconds]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
+    // Reset initial-seek tracking for the new media source
+    appliedInitialSeekRef.current = null;
+    pendingInitialSeekRef.current =
+      initialSecondsRef.current !== undefined &&
+      Number.isFinite(initialSecondsRef.current) &&
+      initialSecondsRef.current > 0
+        ? initialSecondsRef.current
+        : null;
+
     let hls: Hls | null = null;
     let cancelled = false;
     let nativeError: (() => void) | null = null;
-    let timeHandler: ((event: Event) => void) | null = null;
-    let playHandler: ((event: Event) => void) | null = null;
-    let pauseHandler: ((event: Event) => void) | null = null;
-    let seekingHandler: ((event: Event) => void) | null = null;
-    let seekedHandler: ((event: Event) => void) | null = null;
-    let endedHandler: (() => void) | null = null;
     let pauseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const applyInitialSeek = () => {
-      const target = pendingSeekRef.current ?? initialSecondsRef.current;
-      if (target !== undefined && target > 0) {
-        try {
-          suppressEventsUntilRef.current = Date.now() + 1000;
-          video.currentTime = target;
-          pendingSeekRef.current = null;
-        } catch {
-          // ignore seek errors before metadata loads
-        }
+    const readySeekHandler = () => {
+      if (cancelled) return;
+      if (pendingSeekRef.current !== null || pendingInitialSeekRef.current !== null) {
+        tryApplyPendingSeek(video);
       }
     };
 
@@ -206,20 +209,6 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
       nativeError = () => onFatalRef.current?.();
       video.addEventListener("error", nativeError);
       video.src = src;
-      video.addEventListener(
-        "loadedmetadata",
-        () => {
-          if (!cancelled) applyInitialSeek();
-        },
-        { once: true },
-      );
-      video.addEventListener(
-        "canplay",
-        () => {
-          if (!cancelled) applyInitialSeek();
-        },
-        { once: true },
-      );
     };
 
     const isDirectVideo = mediaType === "mp4" || /\.(?:mp4|webm|m4v)(?:[?#]|$)/i.test(src);
@@ -244,34 +233,34 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
         });
         hls.loadSource(src);
         hls.attachMedia(video);
-
-        video.addEventListener(
-          "canplay",
-          () => {
-            if (!cancelled) applyInitialSeek();
-          },
-          { once: true },
-        );
       })();
     }
 
-    timeHandler = () => {
+    const timeHandler = () => {
       const handler = onTimeUpdateRef.current;
-      if (handler) {
-        const dur =
-          Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
-        handler(video.currentTime, dur);
+      if (!handler) return;
+      // Do not report pre-seek 0..2s packets while an initial resume seek is still pending,
+      // otherwise the caller could overwrite the saved resume marker with 0.
+      const pendingInit = pendingInitialSeekRef.current;
+      if (pendingInit !== null && pendingInit > 3 && video.currentTime < 3) {
+        return;
       }
+      const dur =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+      handler(video.currentTime, dur);
     };
-    playHandler = () => {
+    const playHandler = () => {
       if (pauseDebounceTimer) {
         clearTimeout(pauseDebounceTimer);
         pauseDebounceTimer = null;
       }
+      if (pendingSeekRef.current !== null || pendingInitialSeekRef.current !== null) {
+        tryApplyPendingSeek(video);
+      }
       if (Date.now() < suppressEventsUntilRef.current) return;
       onPlayRef.current?.(video.currentTime);
     };
-    pauseHandler = () => {
+    const pauseHandler = () => {
       if (Date.now() < suppressEventsUntilRef.current) return;
       if (video.seeking) return;
       if (pauseDebounceTimer) clearTimeout(pauseDebounceTimer);
@@ -281,25 +270,29 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
         onPauseRef.current?.(video.currentTime);
       }, 250);
     };
-    seekingHandler = () => {
+    const seekingHandler = () => {
       if (pauseDebounceTimer) {
         clearTimeout(pauseDebounceTimer);
         pauseDebounceTimer = null;
       }
     };
-    seekedHandler = () => {
+    const seekedHandler = () => {
       if (pauseDebounceTimer) {
         clearTimeout(pauseDebounceTimer);
         pauseDebounceTimer = null;
       }
       if (Date.now() < suppressEventsUntilRef.current) return;
+      // Manual user seek overrides any unapplied initial seek
+      pendingInitialSeekRef.current = null;
       onSeekRef.current?.(video.currentTime);
     };
-    endedHandler = () => {
-      onTimeUpdateRef.current?.(0);
+    const endedHandler = () => {
       onEndedRef.current?.();
     };
 
+    video.addEventListener("loadedmetadata", readySeekHandler);
+    video.addEventListener("canplay", readySeekHandler);
+    video.addEventListener("playing", readySeekHandler);
     video.addEventListener("timeupdate", timeHandler);
     video.addEventListener("play", playHandler);
     video.addEventListener("pause", pauseHandler);
@@ -316,12 +309,15 @@ export const HlsPlayer = forwardRef<HlsPlayerHandle, HlsPlayerProps>(function Hl
         video.removeAttribute("src");
         video.load();
       }
-      if (timeHandler) video.removeEventListener("timeupdate", timeHandler);
-      if (playHandler) video.removeEventListener("play", playHandler);
-      if (pauseHandler) video.removeEventListener("pause", pauseHandler);
-      if (seekingHandler) video.removeEventListener("seeking", seekingHandler);
-      if (seekedHandler) video.removeEventListener("seeked", seekedHandler);
-      if (endedHandler) video.removeEventListener("ended", endedHandler);
+      video.removeEventListener("loadedmetadata", readySeekHandler);
+      video.removeEventListener("canplay", readySeekHandler);
+      video.removeEventListener("playing", readySeekHandler);
+      video.removeEventListener("timeupdate", timeHandler);
+      video.removeEventListener("play", playHandler);
+      video.removeEventListener("pause", pauseHandler);
+      video.removeEventListener("seeking", seekingHandler);
+      video.removeEventListener("seeked", seekedHandler);
+      video.removeEventListener("ended", endedHandler);
     };
   }, [src, mediaType]);
 

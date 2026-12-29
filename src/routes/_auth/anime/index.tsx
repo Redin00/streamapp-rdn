@@ -25,7 +25,11 @@ import { formatAnimeFormat, formatAnimeGenre, isAnimeSlug, parseAnimeId } from "
 import { historyQuery, profileStatsQuery, scopedHistoryQuery } from "@/lib/auth/queries";
 import type { WatchEntry } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
-import { formatWatchPosition, removeWatchMarker } from "@/lib/library.functions";
+import {
+  formatWatchPosition,
+  removeLocalWatchMarker,
+  removeWatchMarker,
+} from "@/lib/library.functions";
 
 const animeTopWeekQuery = (lang: "it" | "en") =>
   queryOptions({
@@ -144,6 +148,7 @@ function AnimeHomePage() {
     });
     setDismissBusy(null);
     if (res.ok) {
+      removeLocalWatchMarker(entry.slug, entry.season, entry.episode);
       queryClient.setQueryData<typeof history>(
         scopedHistoryQuery("anime").queryKey,
         (current) =>

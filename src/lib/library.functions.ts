@@ -521,6 +521,36 @@ export const clearMyCustomLists = createServerFn({ method: "POST" })
     }
   });
 
+/** Remove cached client-side watch markers for a single title/season/episode. */
+export function removeLocalWatchMarker(slug: string, season = 0, episode = 0): void {
+  if (typeof window === "undefined") return;
+  try {
+    const exactKeys = new Set([
+      `watch-marker:${slug}:${season}:${episode}`,
+      `watch-marker:${slug}:s${season}:e${episode}`,
+    ]);
+    const prefix = `watch-marker:${slug}:u`;
+    const suffix = `:s${season}:e${episode}`;
+    const legacySuffix = `:${season}:${episode}`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      if (
+        exactKeys.has(key) ||
+        (key.startsWith(prefix) && (key.endsWith(suffix) || key.endsWith(legacySuffix)))
+      ) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 /** Remove cached client-side watch markers so cleared progress does not resurrect from localStorage. */
 export function clearLocalWatchMarkers(scope?: DataScope): void {
   if (typeof window === "undefined") return;

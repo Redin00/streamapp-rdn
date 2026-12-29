@@ -45,8 +45,10 @@ import type { WatchEntry } from "@/lib/auth/types";
 import { useTranslation } from "@/lib/i18n-hook";
 import {
   formatWatchPosition,
+  getWatchMarker,
   markWatched,
   recordPlay,
+  removeLocalWatchMarker,
   unmarkWatched,
   updateWatchMarker,
 } from "@/lib/library.functions";
@@ -76,14 +78,16 @@ const animeSeriesWatchQuery = (anilistId: number, lang: "it" | "en") =>
     staleTime: 5 * 60_000,
   });
 
-function localMarkerKey(slug: string, ep: number): string {
-  return `watch-marker:${slug}:s1:e${ep}`;
+function localMarkerKey(slug: string, accountId: number, ep: number): string {
+  return accountId > 0
+    ? `watch-marker:${slug}:u${accountId}:s1:e${ep}`
+    : `watch-marker:${slug}:s1:e${ep}`;
 }
 
-function readLocalMarker(slug: string, ep: number): number {
+function readLocalMarker(slug: string, accountId: number, ep: number): number {
   if (typeof window === "undefined") return 0;
   try {
-    const raw = window.localStorage.getItem(localMarkerKey(slug, ep));
+    const raw = window.localStorage.getItem(localMarkerKey(slug, accountId, ep));
     if (!raw) return 0;
     const parsed = Number.parseInt(raw, 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -92,14 +96,17 @@ function readLocalMarker(slug: string, ep: number): number {
   }
 }
 
-function writeLocalMarker(slug: string, ep: number, sec: number): void {
+function writeLocalMarker(slug: string, accountId: number, ep: number, sec: number): void {
   if (typeof window === "undefined") return;
   try {
     const rounded = Math.max(0, Math.floor(sec));
     if (rounded > 0) {
-      window.localStorage.setItem(localMarkerKey(slug, ep), String(rounded));
+      window.localStorage.setItem(localMarkerKey(slug, accountId, ep), String(rounded));
+      if (accountId > 0) {
+        window.localStorage.removeItem(`watch-marker:${slug}:s1:e${ep}`);
+      }
     } else {
-      window.localStorage.removeItem(localMarkerKey(slug, ep));
+      removeLocalWatchMarker(slug, 1, ep);
     }
   } catch {
     // ignore storage errors
@@ -128,6 +135,7 @@ export const Route = createFileRoute("/_auth/anime/watch/$id")({
 function AnimeWatchRoute() {
   const { id } = Route.useParams();
   const search = Route.useSearch();
+  const { viewer } = Route.useRouteContext();
   const { t } = useTranslation();
 
   const anilistId = parseAnimeId(id);
@@ -145,6 +153,7 @@ function AnimeWatchRoute() {
   return (
     <AnimeWatchPlayer
       anilistId={anilistId}
+      accountId={viewer?.id ?? 0}
       requestedEp={search.ep ?? 1}
       requestedLang={search.lang ?? "sub"}
       requestedProvider={search.provider}
@@ -155,12 +164,14 @@ function AnimeWatchRoute() {
 
 function AnimeWatchPlayer({
   anilistId,
+  accountId,
   requestedEp,
   requestedLang,
   requestedProvider,
   from,
 }: {
   anilistId: number;
+  accountId: number;
   requestedEp: number;
   requestedLang: AnimeAudioLang;
   requestedProvider: AnimeProviderId | undefined;
@@ -286,35 +297,36 @@ function AnimeWatchPlayer({
 
   const episodeKey = `${slug}:${activeEpNumber}`;
 
-  // Read saved resume position ONCE per episode load (never subscribe embedUrl to live history
-  // cache updates, otherwise saving progress every 5s would change ?start= and reload the iframe).
-  const readSavedStart = useCallback(
+  // Read cached server marker (with localStorage fallback only when no server record exists yet).
+  // Never subscribe embedUrl to live history cache updates, otherwise saving every 5s would reload the iframe.
+  const readCachedStart = useCallback(
     (targetSlug: string, targetEp: number): number => {
       const cached =
         queryClient.getQueryData<WatchEntry[] | null>(scopedHistoryQuery("anime").queryKey) ?? [];
       const serverEntry = cached.find(
         (entry) => entry.slug === targetSlug && entry.episode === targetEp,
       );
-      const serverSec = serverEntry?.marker ?? 0;
-      const localSec = readLocalMarker(targetSlug, targetEp);
-      return Math.max(serverSec, localSec);
+      if (serverEntry !== undefined) {
+        return Math.max(0, Math.floor(serverEntry.marker));
+      }
+      return readLocalMarker(targetSlug, accountId, targetEp);
     },
-    [queryClient],
+    [queryClient, accountId],
   );
 
   const [lockedStart, setLockedStart] = useState<{ key: string; sec: number }>(() => ({
     key: episodeKey,
-    sec: readSavedStart(slug, activeEpNumber),
+    sec: readCachedStart(slug, activeEpNumber),
   }));
 
   useEffect(() => {
     if (lockedStart.key !== episodeKey) {
-      setLockedStart({ key: episodeKey, sec: readSavedStart(slug, activeEpNumber) });
+      setLockedStart({ key: episodeKey, sec: readCachedStart(slug, activeEpNumber) });
     }
-  }, [episodeKey, lockedStart.key, readSavedStart, slug, activeEpNumber]);
+  }, [episodeKey, lockedStart.key, readCachedStart, slug, activeEpNumber]);
 
   const startSec =
-    lockedStart.key === episodeKey ? lockedStart.sec : readSavedStart(slug, activeEpNumber);
+    lockedStart.key === episodeKey ? lockedStart.sec : readCachedStart(slug, activeEpNumber);
 
   const embedUrl = useMemo(() => {
     if (isItaProvider || !config.enabled || !config.domain) return null;
@@ -355,45 +367,96 @@ function AnimeWatchPlayer({
     [anime],
   );
 
+  // Keep fresh metadata in refs so background React Query refetches (after staleTime=5m)
+  // NEVER re-trigger per-episode reset effects and wipe mid-episode playback tracking.
+  const snapshotRef = useRef<TitleSummary | null>(snapshot);
+  snapshotRef.current = snapshot;
+  const animeRef = useRef(anime);
+  animeRef.current = anime;
+  const watchedEpSetRef = useRef(watchedEpSet);
+  watchedEpSetRef.current = watchedEpSet;
+
   // Playback telemetry & persistence refs (zero reset-debounce starvation, zero unplayed-0-wipe)
   const liveTimeRef = useRef(0);
   const durationRef = useRef(0);
   const hasValidPlaybackRef = useRef(false);
+  const markerLoadedRef = useRef(false);
+  const completedRef = useRef(false);
+  const startupTargetRef = useRef(startSec);
+  const startupAtRef = useRef(Date.now());
   const lastSavedMarkerRef = useRef(-1);
   const lastSaveAtRef = useRef(0);
   const autoMarkedRef = useRef(false);
   const handshakeDoneRef = useRef(false);
 
   const upsertHistoryCache = useCallback(
-    (markerSec: number) => {
-      if (!snapshot) return;
+    (markerSec: number, bumpWatchedAt = true) => {
+      const snap = snapshotRef.current;
+      if (!snap) return;
       const now = Date.now();
+      const applyUpdate = (current: WatchEntry[] | null | undefined) => {
+        const list = current ?? [];
+        const existing = list.find(
+          (item) => item.slug === slug && item.season === 1 && item.episode === activeEpNumber,
+        );
+        const updated: WatchEntry = {
+          slug,
+          season: 1,
+          episode: activeEpNumber,
+          title: snap,
+          watchedAt: bumpWatchedAt ? now : (existing?.watchedAt ?? now),
+          marker: markerSec,
+        };
+        if (!bumpWatchedAt && existing) {
+          return list.map((item) =>
+            item.slug === slug && item.season === 1 && item.episode === activeEpNumber
+              ? updated
+              : item,
+          );
+        }
+        const rest = list.filter(
+          (item) => !(item.slug === slug && item.season === 1 && item.episode === activeEpNumber),
+        );
+        return [updated, ...rest];
+      };
       queryClient.setQueryData<WatchEntry[] | null>(
         scopedHistoryQuery("anime").queryKey,
-        (current) => {
-          const list = current ?? [];
-          const updated: WatchEntry = {
-            slug,
-            season: 1,
-            episode: activeEpNumber,
-            title: snapshot,
-            watchedAt: now,
-            marker: markerSec,
-          };
-          const rest = list.filter(
-            (item) => !(item.slug === slug && item.season === 1 && item.episode === activeEpNumber),
-          );
-          return [updated, ...rest];
-        },
+        applyUpdate,
       );
+      queryClient.setQueryData<WatchEntry[] | null>(historyQuery.queryKey, applyUpdate);
     },
-    [queryClient, slug, activeEpNumber, snapshot],
+    [queryClient, slug, activeEpNumber],
   );
+
+  const saveCompletedMarker = useCallback(() => {
+    const snap = snapshotRef.current;
+    if (!snap) return;
+    if (completedRef.current && lastSavedMarkerRef.current === 0) return;
+    completedRef.current = true;
+    lastSavedMarkerRef.current = 0;
+    lastSaveAtRef.current = Date.now();
+    removeLocalWatchMarker(slug, 1, activeEpNumber);
+    upsertHistoryCache(0, false);
+    void updateWatchMarker({
+      data: {
+        slug,
+        title: snap,
+        season: 1,
+        episode: activeEpNumber,
+        marker: 0,
+      },
+    }).then((res) => {
+      if (res.ok) {
+        void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+      }
+    });
+  }, [slug, activeEpNumber, upsertHistoryCache, queryClient]);
 
   const persistMarker = useCallback(
     (force = false) => {
-      if (!snapshot) return;
-      if (!hasValidPlaybackRef.current) return;
+      const snap = snapshotRef.current;
+      if (!snap) return;
+      if (!markerLoadedRef.current || !hasValidPlaybackRef.current || completedRef.current) return;
       const sec = Math.floor(liveTimeRef.current);
       if (sec < 3) return;
       const now = Date.now();
@@ -405,31 +468,39 @@ function AnimeWatchPlayer({
       }
       lastSavedMarkerRef.current = sec;
       lastSaveAtRef.current = now;
-      writeLocalMarker(slug, activeEpNumber, sec);
-      upsertHistoryCache(sec);
+      writeLocalMarker(slug, accountId, activeEpNumber, sec);
+      upsertHistoryCache(sec, true);
       void updateWatchMarker({
         data: {
           slug,
-          title: snapshot,
+          title: snap,
           season: 1,
           episode: activeEpNumber,
           marker: sec,
         },
+      }).then((res) => {
+        if (res.ok) {
+          void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+        }
       });
     },
-    [snapshot, slug, activeEpNumber, upsertHistoryCache],
+    [slug, accountId, activeEpNumber, upsertHistoryCache, queryClient],
   );
 
+  const persistMarkerRef = useRef(persistMarker);
+  persistMarkerRef.current = persistMarker;
+
   const triggerAutoMarkWatched = useCallback(() => {
-    if (autoMarkedRef.current || !anime) return;
+    const currentAnime = animeRef.current;
+    if (autoMarkedRef.current || !currentAnime) return;
     autoMarkedRef.current = true;
-    if (!watchedEpSet.has(activeEpNumber)) {
+    if (!watchedEpSetRef.current.has(activeEpNumber)) {
       void markWatched({
         data: {
           slug,
           season: 1,
           episode: activeEpNumber,
-          durationMinutes: anime.durationMinutes || 24,
+          durationMinutes: currentAnime.durationMinutes || 24,
         },
       }).then((res) => {
         if (res.ok) {
@@ -438,13 +509,20 @@ function AnimeWatchPlayer({
         }
       });
     }
-  }, [anime, watchedEpSet, activeEpNumber, slug, queryClient]);
+  }, [activeEpNumber, slug, queryClient]);
 
-  // Reset per-episode tracking state and record watch on episode change
+  // Reset per-episode tracking state, fetch authoritative server marker, and record play.
+  // Deliberately omits `snapshot`/`anime` from deps so background metadata refetches never wipe progress.
   useEffect(() => {
+    let cancelled = false;
+    const initialGuess = readCachedStart(slug, activeEpNumber);
     liveTimeRef.current = 0;
     durationRef.current = 0;
     hasValidPlaybackRef.current = false;
+    markerLoadedRef.current = false;
+    completedRef.current = false;
+    startupTargetRef.current = initialGuess;
+    startupAtRef.current = Date.now();
     lastSavedMarkerRef.current = -1;
     lastSaveAtRef.current = 0;
     autoMarkedRef.current = false;
@@ -455,19 +533,49 @@ function AnimeWatchPlayer({
     setForceItaEmbed(false);
     setItaFatal(false);
 
-    if (snapshot) {
-      void recordPlay({
-        data: {
-          slug,
-          title: snapshot,
-          season: 1,
-          episode: activeEpNumber,
-        },
-      }).then(() => {
-        void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+    void (async () => {
+      const serverRes = await getWatchMarker({
+        data: { slug, season: 1, episode: activeEpNumber },
       });
-    }
-  }, [slug, activeEpNumber, snapshot, queryClient]);
+      if (cancelled) return;
+      let resolvedSec: number;
+      if (serverRes !== null) {
+        // Server is source of truth (including marker=0 after dismiss/completion on another device)
+        resolvedSec = Math.max(0, Math.floor(serverRes.marker));
+        writeLocalMarker(slug, accountId, activeEpNumber, resolvedSec);
+      } else {
+        resolvedSec = readLocalMarker(slug, accountId, activeEpNumber);
+      }
+      markerLoadedRef.current = true;
+      startupTargetRef.current = resolvedSec;
+      if (!hasValidPlaybackRef.current) {
+        setLockedStart((prev) =>
+          prev.key === episodeKey && prev.sec === resolvedSec
+            ? prev
+            : { key: episodeKey, sec: resolvedSec },
+        );
+      }
+
+      const snap = snapshotRef.current;
+      if (snap && !cancelled) {
+        const played = await recordPlay({
+          data: {
+            slug,
+            title: snap,
+            season: 1,
+            episode: activeEpNumber,
+          },
+        });
+        if (!cancelled && played.ok && lastSavedMarkerRef.current < 0 && !completedRef.current) {
+          void queryClient.invalidateQueries({ queryKey: historyQuery.queryKey });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, activeEpNumber, accountId, episodeKey, readCachedStart, queryClient]);
 
   // Reset ITA fallback flags when switching provider or audio language
   useEffect(() => {
@@ -476,11 +584,30 @@ function AnimeWatchPlayer({
   }, [activeProvider, effectiveLang]);
 
   const handleProgress = useCallback(
-    (timeSec: number, durSec: number, ended: boolean) => {
+    (timeSec: number, durSec: number, ended: boolean, isManualSeek = false) => {
       if (Number.isFinite(durSec) && durSec > 0) {
         durationRef.current = durSec;
       }
-      if (Number.isFinite(timeSec) && timeSec >= 0) {
+
+      if (isManualSeek) {
+        completedRef.current = false;
+        startupTargetRef.current = 0;
+        if (Number.isFinite(timeSec) && timeSec >= 0) {
+          liveTimeRef.current = timeSec;
+          hasValidPlaybackRef.current = true;
+          setLiveTimeDisplay(Math.floor(timeSec));
+        }
+      } else if (Number.isFinite(timeSec) && timeSec >= 0) {
+        // Ignore pre-seek 0..2s packets emitted while the player is still jumping to the saved resume point
+        if (
+          !ended &&
+          !hasValidPlaybackRef.current &&
+          startupTargetRef.current > 3 &&
+          timeSec < 3 &&
+          Date.now() - startupAtRef.current < 8000
+        ) {
+          return;
+        }
         // Avoid overwriting real liveTime with a synthetic 0 emitted on media end
         if (!(timeSec === 0 && liveTimeRef.current > 10 && ended)) {
           liveTimeRef.current = timeSec;
@@ -490,23 +617,27 @@ function AnimeWatchPlayer({
           setLiveTimeDisplay(Math.floor(timeSec));
         }
       }
-      persistMarker(false);
 
       const dur = durationRef.current;
-      if (ended || (dur > 60 && liveTimeRef.current >= dur - 15)) {
+      const reachedEnd =
+        ended || (dur > 60 && liveTimeRef.current > 30 && liveTimeRef.current >= dur - 15);
+      if (reachedEnd) {
         triggerAutoMarkWatched();
+        saveCompletedMarker();
         if (ended) {
-          persistMarker(true);
           setShowNextOverlay(true);
         }
+        return;
       }
+
+      persistMarker(false);
     },
-    [persistMarker, triggerAutoMarkWatched],
+    [persistMarker, saveCompletedMarker, triggerAutoMarkWatched],
   );
 
-  // Flush marker on tab hide, page unload, or episode unmount
+  // Flush marker on tab hide, page unload, or episode unmount (stable deps so metadata refetches never flush spuriously)
   useEffect(() => {
-    const flush = () => persistMarker(true);
+    const flush = () => persistMarkerRef.current(true);
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
@@ -517,7 +648,7 @@ function AnimeWatchPlayer({
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [persistMarker]);
+  }, [slug, activeEpNumber]);
 
   // Two-way ani.pm postMessage listener (SDK v1 + legacy fallback)
   useEffect(() => {
@@ -555,8 +686,11 @@ function AnimeWatchPlayer({
         const dur = Number(data["duration"]);
         if (eventName === "timeupdate" || eventName === "play") {
           handleProgress(ct, dur, false);
-        } else if (eventName === "pause" || eventName === "seeked") {
+        } else if (eventName === "pause") {
           handleProgress(ct, dur, false);
+          persistMarker(true);
+        } else if (eventName === "seeked") {
+          handleProgress(ct, dur, false, true);
           persistMarker(true);
         } else if (eventName === "ended") {
           handleProgress(ct, dur, true);
@@ -667,6 +801,9 @@ function AnimeWatchPlayer({
         ? Math.floor(liveTimeRef.current)
         : startSec;
     handshakeDoneRef.current = false;
+    hasValidPlaybackRef.current = false;
+    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupAtRef.current = Date.now();
     setSyncConnected(false);
     setForceItaEmbed(false);
     setItaFatal(false);
@@ -692,6 +829,9 @@ function AnimeWatchPlayer({
         ? Math.floor(liveTimeRef.current)
         : startSec;
     handshakeDoneRef.current = false;
+    hasValidPlaybackRef.current = false;
+    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupAtRef.current = Date.now();
     setSyncConnected(false);
     setForceItaEmbed(false);
     setItaFatal(false);
@@ -714,6 +854,9 @@ function AnimeWatchPlayer({
         ? Math.floor(liveTimeRef.current)
         : startSec;
     handshakeDoneRef.current = false;
+    hasValidPlaybackRef.current = false;
+    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupAtRef.current = Date.now();
     setSyncConnected(false);
     setLockedStart({ key: episodeKey, sec: resumeAt > 3 ? resumeAt : 0 });
     setHardsub((prev) => !prev);
@@ -935,7 +1078,7 @@ function AnimeWatchPlayer({
                     persistMarker(true);
                   }}
                   onSeek={(sec) => {
-                    handleProgress(sec, durationRef.current, false);
+                    handleProgress(sec, durationRef.current, false, true);
                     persistMarker(true);
                   }}
                   onEnded={() => {
