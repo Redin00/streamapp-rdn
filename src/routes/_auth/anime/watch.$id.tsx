@@ -216,18 +216,25 @@ function AnimeWatchPlayer({
   const slug = anime?.slug ?? `anime-${anilistId}`;
   const episodes = useMemo(() => anime?.episodeList ?? [], [anime?.episodeList]);
 
-  const currentEpIndex = useMemo(() => {
-    const idx = episodes.findIndex((e) => e.number === requestedEp);
-    return idx >= 0 ? idx : 0;
-  }, [episodes, requestedEp]);
+  const currentEpIndex = useMemo(
+    () => episodes.findIndex((e) => e.number === requestedEp),
+    [episodes, requestedEp],
+  );
 
-  const activeEpisode = episodes[currentEpIndex];
+  const activeEpisode = currentEpIndex >= 0 ? episodes[currentEpIndex] : undefined;
   const activeEpNumber = activeEpisode?.number ?? requestedEp;
-  const prevEpisode = currentEpIndex > 0 ? episodes[currentEpIndex - 1] : undefined;
-  const nextEpisode =
-    currentEpIndex >= 0 && currentEpIndex < episodes.length - 1
-      ? episodes[currentEpIndex + 1]
-      : undefined;
+  const prevEpisode = useMemo(() => {
+    if (currentEpIndex > 0) return episodes[currentEpIndex - 1];
+    if (currentEpIndex < 0) return episodes.find((e) => e.number === requestedEp - 1);
+    return undefined;
+  }, [episodes, currentEpIndex, requestedEp]);
+  const nextEpisode = useMemo(() => {
+    if (currentEpIndex >= 0 && currentEpIndex < episodes.length - 1) {
+      return episodes[currentEpIndex + 1];
+    }
+    if (currentEpIndex < 0) return episodes.find((e) => e.number === requestedEp + 1);
+    return undefined;
+  }, [episodes, currentEpIndex, requestedEp]);
 
   // For ani.pm, clamp to available sub/dub on the episode.
   // For Italian providers, allow selecting both SUB ITA and DUB ITA independently of ani.pm's EN dub availability.
@@ -328,30 +335,58 @@ function AnimeWatchPlayer({
   const startSec =
     lockedStart.key === episodeKey ? lockedStart.sec : readCachedStart(slug, activeEpNumber);
 
+  // Track what the ani.pm iframe is ALREADY playing so internal player transitions
+  // (e.g. clicking Next/Prev or switching SUB/DUB inside the ani.pm UI) sync our route,
+  // episode grid, and marker tracking WITHOUT destroying/reloading the iframe.
+  const [anipmIframeSeed, setAnipmIframeSeed] = useState<{
+    anilistId: number;
+    ep: number;
+    lang: AnimeAudioLang;
+    hardsub: boolean;
+    start: number;
+    nonce: number;
+  }>(() => ({
+    anilistId,
+    ep: activeEpNumber,
+    lang: effectiveLang,
+    hardsub: effectiveHardsub,
+    start: startSec > 3 ? startSec : 0,
+    nonce: 0,
+  }));
+
+  const anipmSyncedRef = useRef<{
+    anilistId: number;
+    ep: number;
+    lang: AnimeAudioLang;
+    hardsub: boolean;
+  }>({
+    anilistId,
+    ep: activeEpNumber,
+    lang: effectiveLang,
+    hardsub: effectiveHardsub,
+  });
+
+  // Tracks the exact episode number currently owned by telemetry refs (updated synchronously
+  // on ani.pm episodechange so late/early postMessage packets never save onto the wrong episode).
+  const trackingEpRef = useRef<number>(activeEpNumber);
+  const anipmInternalSwitchRef = useRef(false);
+  const pendingAnipmSeekRef = useRef<number | null>(null);
+  const anipmCmdIdRef = useRef(1);
+
   const embedUrl = useMemo(() => {
     if (isItaProvider || !config.enabled || !config.domain) return null;
     return buildAnimeEmbedUrl({
       domain: config.domain,
-      anilistId,
-      episode: activeEpNumber,
-      lang: effectiveLang,
-      hardsub: effectiveHardsub,
-      start: startSec > 3 ? startSec : undefined,
+      anilistId: anipmIframeSeed.anilistId,
+      episode: anipmIframeSeed.ep,
+      lang: anipmIframeSeed.lang,
+      hardsub: anipmIframeSeed.hardsub,
+      start: anipmIframeSeed.start > 3 ? anipmIframeSeed.start : undefined,
       autoplay: false,
       subtitles: locale === "it" ? "it" : "en",
       accentHex: "f43f8e",
     });
-  }, [
-    isItaProvider,
-    config.enabled,
-    config.domain,
-    anilistId,
-    activeEpNumber,
-    effectiveLang,
-    effectiveHardsub,
-    startSec,
-    locale,
-  ]);
+  }, [isItaProvider, config.enabled, config.domain, anipmIframeSeed, locale]);
 
   const embedOrigin = useMemo(() => {
     if (!embedUrl) return null;
@@ -361,6 +396,31 @@ function AnimeWatchPlayer({
       return null;
     }
   }, [embedUrl]);
+
+  const sendAnipmCommand = useCallback(
+    (cmd: string, args?: Record<string, unknown>) => {
+      if (!embedOrigin || isItaProvider) return false;
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return false;
+      try {
+        anipmCmdIdRef.current += 1;
+        win.postMessage(
+          {
+            ns: "anipm.player",
+            v: 1,
+            cmd,
+            id: anipmCmdIdRef.current,
+            ...(args ? { args } : {}),
+          },
+          embedOrigin,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [embedOrigin, isItaProvider],
+  );
 
   const snapshot: TitleSummary | null = useMemo(
     () => (anime ? animeToTitleSummary(anime) : null),
@@ -390,32 +450,30 @@ function AnimeWatchPlayer({
   const handshakeDoneRef = useRef(false);
 
   const upsertHistoryCache = useCallback(
-    (markerSec: number, bumpWatchedAt = true) => {
+    (targetEp: number, markerSec: number, bumpWatchedAt = true) => {
       const snap = snapshotRef.current;
-      if (!snap) return;
+      if (!snap || targetEp <= 0) return;
       const now = Date.now();
       const applyUpdate = (current: WatchEntry[] | null | undefined) => {
         const list = current ?? [];
         const existing = list.find(
-          (item) => item.slug === slug && item.season === 1 && item.episode === activeEpNumber,
+          (item) => item.slug === slug && item.season === 1 && item.episode === targetEp,
         );
         const updated: WatchEntry = {
           slug,
           season: 1,
-          episode: activeEpNumber,
+          episode: targetEp,
           title: snap,
           watchedAt: bumpWatchedAt ? now : (existing?.watchedAt ?? now),
           marker: markerSec,
         };
         if (!bumpWatchedAt && existing) {
           return list.map((item) =>
-            item.slug === slug && item.season === 1 && item.episode === activeEpNumber
-              ? updated
-              : item,
+            item.slug === slug && item.season === 1 && item.episode === targetEp ? updated : item,
           );
         }
         const rest = list.filter(
-          (item) => !(item.slug === slug && item.season === 1 && item.episode === activeEpNumber),
+          (item) => !(item.slug === slug && item.season === 1 && item.episode === targetEp),
         );
         return [updated, ...rest];
       };
@@ -425,37 +483,50 @@ function AnimeWatchPlayer({
       );
       queryClient.setQueryData<WatchEntry[] | null>(historyQuery.queryKey, applyUpdate);
     },
-    [queryClient, slug, activeEpNumber],
+    [queryClient, slug],
   );
 
-  const saveCompletedMarker = useCallback(() => {
-    const snap = snapshotRef.current;
-    if (!snap) return;
-    if (completedRef.current && lastSavedMarkerRef.current === 0) return;
-    completedRef.current = true;
-    lastSavedMarkerRef.current = 0;
-    lastSaveAtRef.current = Date.now();
-    removeLocalWatchMarker(slug, 1, activeEpNumber);
-    upsertHistoryCache(0, false);
-    void updateWatchMarker({
-      data: {
-        slug,
-        title: snap,
-        season: 1,
-        episode: activeEpNumber,
-        marker: 0,
-      },
-    }).then((res) => {
-      if (res.ok) {
-        void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+  const saveCompletedMarker = useCallback(
+    (episodeOverride?: number) => {
+      const snap = snapshotRef.current;
+      const targetEp = episodeOverride ?? trackingEpRef.current;
+      if (!snap || targetEp <= 0) return;
+      if (
+        episodeOverride === undefined &&
+        completedRef.current &&
+        lastSavedMarkerRef.current === 0
+      ) {
+        return;
       }
-    });
-  }, [slug, activeEpNumber, upsertHistoryCache, queryClient]);
+      if (episodeOverride === undefined || episodeOverride === trackingEpRef.current) {
+        completedRef.current = true;
+        lastSavedMarkerRef.current = 0;
+        lastSaveAtRef.current = Date.now();
+      }
+      removeLocalWatchMarker(slug, 1, targetEp);
+      upsertHistoryCache(targetEp, 0, false);
+      void updateWatchMarker({
+        data: {
+          slug,
+          title: snap,
+          season: 1,
+          episode: targetEp,
+          marker: 0,
+        },
+      }).then((res) => {
+        if (res.ok) {
+          void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+        }
+      });
+    },
+    [slug, upsertHistoryCache, queryClient],
+  );
 
   const persistMarker = useCallback(
-    (force = false) => {
+    (force = false, episodeOverride?: number) => {
       const snap = snapshotRef.current;
-      if (!snap) return;
+      const targetEp = episodeOverride ?? trackingEpRef.current;
+      if (!snap || targetEp <= 0) return;
       if (!markerLoadedRef.current || !hasValidPlaybackRef.current || completedRef.current) return;
       const sec = Math.floor(liveTimeRef.current);
       if (sec < 3) return;
@@ -468,14 +539,14 @@ function AnimeWatchPlayer({
       }
       lastSavedMarkerRef.current = sec;
       lastSaveAtRef.current = now;
-      writeLocalMarker(slug, accountId, activeEpNumber, sec);
-      upsertHistoryCache(sec, true);
+      writeLocalMarker(slug, accountId, targetEp, sec);
+      upsertHistoryCache(targetEp, sec, true);
       void updateWatchMarker({
         data: {
           slug,
           title: snap,
           season: 1,
-          episode: activeEpNumber,
+          episode: targetEp,
           marker: sec,
         },
       }).then((res) => {
@@ -484,37 +555,88 @@ function AnimeWatchPlayer({
         }
       });
     },
-    [slug, accountId, activeEpNumber, upsertHistoryCache, queryClient],
+    [slug, accountId, upsertHistoryCache, queryClient],
   );
 
   const persistMarkerRef = useRef(persistMarker);
   persistMarkerRef.current = persistMarker;
 
-  const triggerAutoMarkWatched = useCallback(() => {
-    const currentAnime = animeRef.current;
-    if (autoMarkedRef.current || !currentAnime) return;
-    autoMarkedRef.current = true;
-    if (!watchedEpSetRef.current.has(activeEpNumber)) {
-      void markWatched({
-        data: {
-          slug,
-          season: 1,
-          episode: activeEpNumber,
-          durationMinutes: currentAnime.durationMinutes || 24,
-        },
-      }).then((res) => {
-        if (res.ok) {
-          void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
-          void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
-        }
-      });
+  const triggerAutoMarkWatched = useCallback(
+    (episodeOverride?: number) => {
+      const currentAnime = animeRef.current;
+      const targetEp = episodeOverride ?? trackingEpRef.current;
+      if (!currentAnime || targetEp <= 0) return;
+      if (episodeOverride === undefined && autoMarkedRef.current) return;
+      if (episodeOverride === undefined || episodeOverride === trackingEpRef.current) {
+        autoMarkedRef.current = true;
+      }
+      if (!watchedEpSetRef.current.has(targetEp)) {
+        void markWatched({
+          data: {
+            slug,
+            season: 1,
+            episode: targetEp,
+            durationMinutes: currentAnime.durationMinutes || 24,
+          },
+        }).then((res) => {
+          if (res.ok) {
+            void queryClient.invalidateQueries({ queryKey: watchedQuery.queryKey });
+            void queryClient.invalidateQueries({ queryKey: profileStatsQuery.queryKey });
+          }
+        });
+      }
+    },
+    [slug, queryClient],
+  );
+
+  // Sync ani.pm iframe bootstrap ONLY when navigation/controls changed outside the iframe
+  // (e.g. clicking an episode in our grid, Prev/Next buttons, browser Back, or switching servers).
+  useEffect(() => {
+    if (isItaProvider) return;
+    const synced = anipmSyncedRef.current;
+    if (
+      synced.anilistId === anilistId &&
+      synced.ep === activeEpNumber &&
+      synced.lang === effectiveLang &&
+      synced.hardsub === effectiveHardsub
+    ) {
+      return;
     }
-  }, [activeEpNumber, slug, queryClient]);
+    const resumeAt = readCachedStart(slug, activeEpNumber);
+    anipmSyncedRef.current = {
+      anilistId,
+      ep: activeEpNumber,
+      lang: effectiveLang,
+      hardsub: effectiveHardsub,
+    };
+    handshakeDoneRef.current = false;
+    setSyncConnected(false);
+    setAnipmIframeSeed((prev) => ({
+      anilistId,
+      ep: activeEpNumber,
+      lang: effectiveLang,
+      hardsub: effectiveHardsub,
+      start: resumeAt > 3 ? resumeAt : 0,
+      nonce: prev.nonce + 1,
+    }));
+  }, [
+    isItaProvider,
+    anilistId,
+    slug,
+    activeEpNumber,
+    effectiveLang,
+    effectiveHardsub,
+    readCachedStart,
+  ]);
 
   // Reset per-episode tracking state, fetch authoritative server marker, and record play.
   // Deliberately omits `snapshot`/`anime` from deps so background metadata refetches never wipe progress.
   useEffect(() => {
     let cancelled = false;
+    const fromInternalAnipmSwitch = anipmInternalSwitchRef.current;
+    anipmInternalSwitchRef.current = false;
+    trackingEpRef.current = activeEpNumber;
+
     const initialGuess = readCachedStart(slug, activeEpNumber);
     liveTimeRef.current = 0;
     durationRef.current = 0;
@@ -526,8 +648,11 @@ function AnimeWatchPlayer({
     lastSavedMarkerRef.current = -1;
     lastSaveAtRef.current = 0;
     autoMarkedRef.current = false;
-    handshakeDoneRef.current = false;
-    setSyncConnected(false);
+    pendingAnipmSeekRef.current = null;
+    if (!fromInternalAnipmSwitch) {
+      handshakeDoneRef.current = false;
+      setSyncConnected(false);
+    }
     setLiveTimeDisplay(0);
     setShowNextOverlay(false);
     setForceItaEmbed(false);
@@ -548,12 +673,26 @@ function AnimeWatchPlayer({
       }
       markerLoadedRef.current = true;
       startupTargetRef.current = resolvedSec;
+
       if (!hasValidPlaybackRef.current) {
         setLockedStart((prev) =>
           prev.key === episodeKey && prev.sec === resolvedSec
             ? prev
             : { key: episodeKey, sec: resolvedSec },
         );
+      }
+
+      // If ani.pm switched internally (via Next/Prev inside the player) or booted with start=0
+      // while our server holds a saved resume marker, seek the live player without reloading it.
+      if (!isItaProvider && resolvedSec > 3 && !hasValidPlaybackRef.current) {
+        const seedStart = anipmIframeSeed.start;
+        if (fromInternalAnipmSwitch || Math.abs(seedStart - resolvedSec) > 5) {
+          pendingAnipmSeekRef.current = resolvedSec;
+          if (handshakeDoneRef.current && sendAnipmCommand("seek", { time: resolvedSec })) {
+            // Also keep pending until playback advances near target or ready fires once
+            startupAtRef.current = Date.now();
+          }
+        }
       }
 
       const snap = snapshotRef.current;
@@ -575,7 +714,8 @@ function AnimeWatchPlayer({
     return () => {
       cancelled = true;
     };
-  }, [slug, activeEpNumber, accountId, episodeKey, readCachedStart, queryClient]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, activeEpNumber, accountId, episodeKey, isItaProvider, readCachedStart, queryClient]);
 
   // Reset ITA fallback flags when switching provider or audio language
   useEffect(() => {
@@ -592,6 +732,7 @@ function AnimeWatchPlayer({
       if (isManualSeek) {
         completedRef.current = false;
         startupTargetRef.current = 0;
+        pendingAnipmSeekRef.current = null;
         if (Number.isFinite(timeSec) && timeSec >= 0) {
           liveTimeRef.current = timeSec;
           hasValidPlaybackRef.current = true;
@@ -607,6 +748,12 @@ function AnimeWatchPlayer({
           Date.now() - startupAtRef.current < 8000
         ) {
           return;
+        }
+        if (
+          pendingAnipmSeekRef.current !== null &&
+          Math.abs(timeSec - pendingAnipmSeekRef.current) <= 5
+        ) {
+          pendingAnipmSeekRef.current = null;
         }
         // Avoid overwriting real liveTime with a synthetic 0 emitted on media end
         if (!(timeSec === 0 && liveTimeRef.current > 10 && ended)) {
@@ -635,9 +782,15 @@ function AnimeWatchPlayer({
     [persistMarker, saveCompletedMarker, triggerAutoMarkWatched],
   );
 
-  // Flush marker on tab hide, page unload, or episode unmount (stable deps so metadata refetches never flush spuriously)
+  // Flush marker on tab hide, page unload, or episode unmount (scoped to epAtMount so internal
+  // episodechange transitions never double-flush onto the wrong episode).
   useEffect(() => {
-    const flush = () => persistMarkerRef.current(true);
+    const epAtMount = activeEpNumber;
+    const flush = () => {
+      if (trackingEpRef.current === epAtMount) {
+        persistMarkerRef.current(true, epAtMount);
+      }
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
@@ -650,9 +803,107 @@ function AnimeWatchPlayer({
     };
   }, [slug, activeEpNumber]);
 
+  // Synchronize route, episode grid, and marker tracking when ani.pm changes episode or language
+  // internally (e.g. clicking Next/Prev or SUB/DUB inside the embedded ani.pm player).
+  const syncFromAnipmState = useCallback(
+    (stateObj: Record<string, unknown> | undefined): boolean => {
+      if (!stateObj) return false;
+
+      const rawEp = Number(stateObj["episode"]);
+      const reportedEp = Number.isInteger(rawEp) && rawEp >= 1 ? rawEp : null;
+      const rawLang = stateObj["lang"];
+      const reportedLang: AnimeAudioLang | null =
+        rawLang === "sub" || rawLang === "dub" ? rawLang : null;
+      const reportedHardsub = typeof stateObj["hardsub"] === "boolean" ? stateObj["hardsub"] : null;
+
+      const prevEp = trackingEpRef.current;
+      const epChanged = reportedEp !== null && reportedEp !== prevEp;
+      const langChanged = reportedLang !== null && reportedLang !== effectiveLang;
+      const hardsubChanged = reportedHardsub !== null && reportedHardsub !== effectiveHardsub;
+
+      if (!epChanged && !langChanged && !hardsubChanged) {
+        return false;
+      }
+
+      const nextEp = reportedEp ?? prevEp;
+      const nextLang = reportedLang ?? effectiveLang;
+      const nextHardsub = reportedHardsub ?? effectiveHardsub;
+
+      if (epChanged) {
+        // Flush or complete the PREVIOUS episode before switching trackingEpRef
+        const dur = durationRef.current;
+        if (dur > 60 && liveTimeRef.current > 30 && liveTimeRef.current >= dur - 25) {
+          triggerAutoMarkWatched(prevEp);
+          saveCompletedMarker(prevEp);
+        } else {
+          persistMarkerRef.current(true, prevEp);
+        }
+
+        // Switch tracking synchronously so any immediately following timeupdate belongs to nextEp
+        trackingEpRef.current = nextEp;
+        anipmInternalSwitchRef.current = true;
+        liveTimeRef.current = 0;
+        durationRef.current = 0;
+        hasValidPlaybackRef.current = false;
+        markerLoadedRef.current = false;
+        completedRef.current = false;
+        lastSavedMarkerRef.current = -1;
+        lastSaveAtRef.current = 0;
+        autoMarkedRef.current = false;
+        startupAtRef.current = Date.now();
+        setLiveTimeDisplay(0);
+        setShowNextOverlay(false);
+      }
+
+      anipmSyncedRef.current = {
+        anilistId,
+        ep: nextEp,
+        lang: nextLang,
+        hardsub: nextHardsub,
+      };
+
+      if (hardsubChanged) {
+        setHardsub(nextHardsub);
+      }
+
+      if (epChanged || langChanged) {
+        void navigate({
+          search: {
+            ep: nextEp,
+            lang: nextLang,
+            ...(requestedProvider ? { provider: requestedProvider } : {}),
+            ...(from ? { from } : {}),
+          },
+          replace: !epChanged,
+        });
+      }
+
+      return epChanged;
+    },
+    [
+      anilistId,
+      effectiveLang,
+      effectiveHardsub,
+      requestedProvider,
+      from,
+      navigate,
+      saveCompletedMarker,
+      triggerAutoMarkWatched,
+    ],
+  );
+
   // Two-way ani.pm postMessage listener (SDK v1 + legacy fallback)
   useEffect(() => {
     if (!embedOrigin || isItaProvider) return;
+
+    function applyPendingAnipmSeek() {
+      const target = pendingAnipmSeekRef.current;
+      if (target !== null && target > 3 && !hasValidPlaybackRef.current) {
+        if (sendAnipmCommand("seek", { time: target })) {
+          pendingAnipmSeekRef.current = null;
+        }
+      }
+    }
 
     function onMessage(ev: MessageEvent) {
       if (ev.origin !== embedOrigin) return;
@@ -667,7 +918,9 @@ function AnimeWatchPlayer({
           setSyncConnected(true);
           const result = msg["result"] as Record<string, unknown> | undefined;
           const state = result?.["state"] as Record<string, unknown> | undefined;
-          if (state) {
+          const switched = syncFromAnipmState(state);
+          applyPendingAnipmSeek();
+          if (!switched && state) {
             const ct = Number(state["currentTime"]);
             const dur = Number(state["duration"]);
             if (Number.isFinite(ct) && ct > 0) handleProgress(ct, dur, false);
@@ -682,9 +935,30 @@ function AnimeWatchPlayer({
           setSyncConnected(true);
         }
 
+        if (eventName === "episodechange" || eventName === "languagechange") {
+          syncFromAnipmState(data);
+          return;
+        }
+
+        if (eventName === "loaded" || eventName === "ready") {
+          const switched = syncFromAnipmState(data);
+          if (!switched) {
+            applyPendingAnipmSeek();
+          }
+          return;
+        }
+
+        // Snapshot events (play/playing/pause/seeked/ended) carry `episode`, so check for
+        // any episode drift before attributing playback time to the current episode.
+        const switched = syncFromAnipmState(data);
+        if (switched) return;
+
         const ct = Number(data["currentTime"]);
         const dur = Number(data["duration"]);
-        if (eventName === "timeupdate" || eventName === "play") {
+        if (eventName === "timeupdate" || eventName === "play" || eventName === "playing") {
+          if (eventName === "play" || eventName === "playing") {
+            applyPendingAnipmSeek();
+          }
           handleProgress(ct, dur, false);
         } else if (eventName === "pause") {
           handleProgress(ct, dur, false);
@@ -718,7 +992,14 @@ function AnimeWatchPlayer({
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [embedOrigin, isItaProvider, handleProgress, persistMarker]);
+  }, [
+    embedOrigin,
+    isItaProvider,
+    handleProgress,
+    persistMarker,
+    sendAnipmCommand,
+    syncFromAnipmState,
+  ]);
 
   // Handshake helper called when iframe loads
   const startHandshake = useCallback(() => {
@@ -800,14 +1081,36 @@ function AnimeWatchPlayer({
       hasValidPlaybackRef.current && liveTimeRef.current > 3
         ? Math.floor(liveTimeRef.current)
         : startSec;
+    const safeStart = resumeAt > 3 ? resumeAt : 0;
     handshakeDoneRef.current = false;
     hasValidPlaybackRef.current = false;
-    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupTargetRef.current = safeStart;
     startupAtRef.current = Date.now();
     setSyncConnected(false);
     setForceItaEmbed(false);
     setItaFatal(false);
-    setLockedStart({ key: episodeKey, sec: resumeAt > 3 ? resumeAt : 0 });
+    setLockedStart({ key: episodeKey, sec: safeStart });
+    if (!isItaProvider) {
+      const nextHardsub = Boolean(
+        hardsub &&
+        activeEpisode &&
+        (nextLang === "dub" ? activeEpisode.available.dubHard : activeEpisode.available.subHard),
+      );
+      anipmSyncedRef.current = {
+        anilistId,
+        ep: activeEpNumber,
+        lang: nextLang,
+        hardsub: nextHardsub,
+      };
+      setAnipmIframeSeed((prev) => ({
+        anilistId,
+        ep: activeEpNumber,
+        lang: nextLang,
+        hardsub: nextHardsub,
+        start: safeStart,
+        nonce: prev.nonce + 1,
+      }));
+    }
     void navigate({
       search: {
         ep: activeEpNumber,
@@ -828,18 +1131,53 @@ function AnimeWatchPlayer({
       hasValidPlaybackRef.current && liveTimeRef.current > 3
         ? Math.floor(liveTimeRef.current)
         : startSec;
+    const safeStart = resumeAt > 3 ? resumeAt : 0;
+    const targetLang = langOverride ?? effectiveLang;
     handshakeDoneRef.current = false;
     hasValidPlaybackRef.current = false;
-    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupTargetRef.current = safeStart;
     startupAtRef.current = Date.now();
     setSyncConnected(false);
     setForceItaEmbed(false);
     setItaFatal(false);
-    setLockedStart({ key: episodeKey, sec: resumeAt > 3 ? resumeAt : 0 });
+    setLockedStart({ key: episodeKey, sec: safeStart });
+    if (!isItaAnimeProvider(nextProvider)) {
+      const clampedLang: AnimeAudioLang =
+        activeEpisode &&
+        targetLang === "dub" &&
+        !activeEpisode.available.dub &&
+        activeEpisode.available.sub
+          ? "sub"
+          : activeEpisode &&
+              targetLang === "sub" &&
+              !activeEpisode.available.sub &&
+              activeEpisode.available.dub
+            ? "dub"
+            : targetLang;
+      const nextHardsub = Boolean(
+        hardsub &&
+        activeEpisode &&
+        (clampedLang === "dub" ? activeEpisode.available.dubHard : activeEpisode.available.subHard),
+      );
+      anipmSyncedRef.current = {
+        anilistId,
+        ep: activeEpNumber,
+        lang: clampedLang,
+        hardsub: nextHardsub,
+      };
+      setAnipmIframeSeed((prev) => ({
+        anilistId,
+        ep: activeEpNumber,
+        lang: clampedLang,
+        hardsub: nextHardsub,
+        start: safeStart,
+        nonce: prev.nonce + 1,
+      }));
+    }
     void navigate({
       search: {
         ep: activeEpNumber,
-        lang: langOverride ?? effectiveLang,
+        lang: targetLang,
         provider: nextProvider,
         ...(from ? { from } : {}),
       },
@@ -853,12 +1191,30 @@ function AnimeWatchPlayer({
       hasValidPlaybackRef.current && liveTimeRef.current > 3
         ? Math.floor(liveTimeRef.current)
         : startSec;
+    const safeStart = resumeAt > 3 ? resumeAt : 0;
+    const nextHardsub = !hardsub && canHardsub;
     handshakeDoneRef.current = false;
     hasValidPlaybackRef.current = false;
-    startupTargetRef.current = resumeAt > 3 ? resumeAt : 0;
+    startupTargetRef.current = safeStart;
     startupAtRef.current = Date.now();
     setSyncConnected(false);
-    setLockedStart({ key: episodeKey, sec: resumeAt > 3 ? resumeAt : 0 });
+    setLockedStart({ key: episodeKey, sec: safeStart });
+    if (!isItaProvider) {
+      anipmSyncedRef.current = {
+        anilistId,
+        ep: activeEpNumber,
+        lang: effectiveLang,
+        hardsub: nextHardsub,
+      };
+      setAnipmIframeSeed((prev) => ({
+        anilistId,
+        ep: activeEpNumber,
+        lang: effectiveLang,
+        hardsub: nextHardsub,
+        start: safeStart,
+        nonce: prev.nonce + 1,
+      }));
+    }
     setHardsub((prev) => !prev);
   }
 
@@ -1168,7 +1524,7 @@ function AnimeWatchPlayer({
             )
           ) : embedUrl ? (
             <iframe
-              key={`${embedUrl}`}
+              key={`${embedUrl}#${anipmIframeSeed.nonce}`}
               ref={iframeRef}
               src={embedUrl}
               title={`${anime.title} — EP ${activeEpNumber}`}
